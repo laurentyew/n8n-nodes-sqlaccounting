@@ -1,0 +1,752 @@
+{
+  "name": "SQL Accounting - WhatsApp payment proof to customer payment (AI vision + owner approval)",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "sql-accounting-payment-proof",
+        "authentication": "headerAuth",
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "name": "WASender webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "webhookId": "sql-accounting-payment-proof",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "",
+          "name": "WASender webhook secret"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Reads the WASender webhook and decides what it is. Returns nothing for anything that should be ignored.\nconst OWNER_NUMBER = ''; // required: your own WhatsApp number, for example '60123456789'. Payment proofs and replies are sent here\nconst ONLY_OWNER_CAN_APPROVE = false; // WARNING: false means ANYONE who messages \"OK 7\" can record payment #7 in SQL Accounting. Set true to accept OK / NO / ASSIGN only from OWNER_NUMBER\nconst PAYMENT_METHOD = ''; // required: bank account code that payments are recorded against, for example '310-000'\nconst COMPANY = ''; // required: your company name, used in replies\nconst MAX_IMAGES_PER_DAY = 5; // per sender number, so strangers cannot run up AI costs\nconst PHONE_TO_CUSTOMER = {}; // optional seed, for example { '60123456789': 'CUS-HWM' }. Numbers are also learned when you approve payments\nconst TZ_OFFSET_HOURS = 8; // Malaysia is UTC+8\n\nif (!OWNER_NUMBER || !PAYMENT_METHOD || !COMPANY) throw new Error('Set OWNER_NUMBER, PAYMENT_METHOD and COMPANY at the top of \"Read message\".');\n\n// Digits only. Malaysian 0xx numbers become 60xx, so '012-345 6789' and '+60123456789' compare equal.\nconst digits = (v) => {\n  const d = String(v ?? '').replace(/\\D/g, '');\n  return d.startsWith('0') ? '60' + d.slice(1) : d;\n};\n\nconst body = $input.first().json.body || {};\nif (!['messages.received', 'messages-personal.received'].includes(body.event)) return [];\nconst raw = body.data?.messages;\nconst msg = Array.isArray(raw) ? raw[0] : raw;\nconst key = msg?.key || {};\nif (!msg || key.fromMe === true) return [];\nif (String(key.remoteJid || '').endsWith('@g.us')) return []; // group chats are ignored\n\n// The phone number can sit in different fields. A @lid id is NOT a phone number, so it is never used.\nconst phoneJid = [key.remoteJid, key.remoteJidAlt].map((j) => String(j || '')).find((j) => j.endsWith('@s.whatsapp.net'));\nconst sender = digits(key.cleanedSenderPn || key.senderPn || (phoneJid ? phoneJid.split('@')[0].split(':')[0] : ''));\nif (!sender) return [];\nconst owner = digits(OWNER_NUMBER);\nconst text = String(msg.messageBody || msg.message?.conversation || msg.message?.extendedTextMessage?.text || '').trim();\nconst imageMsg = msg.message?.imageMessage;\nconst docMsg = msg.message?.documentMessage; // bank apps often share a receipt as a PDF document\nconst docOk = docMsg && /pdf|^image/i.test(String(docMsg.mimetype || ''));\nconst media = imageMsg || (docOk ? docMsg : null);\nconst mediaKind = imageMsg ? 'image' : 'document';\nconst config = { owner, paymentMethod: PAYMENT_METHOD, company: COMPANY, phoneToCustomer: PHONE_TO_CUSTOMER };\n\n// WASender can send the same message under two event names, and webhooks can be retried. Act on each message id once.\nconst firstTime = () => {\n  if (!key.id) return true;\n  const store = $getWorkflowStaticData('global');\n  const now = Date.now();\n  store.seenMessages = Object.fromEntries(Object.entries(store.seenMessages || {}).filter(([, t]) => now - t < 86400000));\n  if (store.seenMessages[key.id]) return false;\n  store.seenMessages[key.id] = now;\n  return true;\n};\n\nif (!media) {\n  // Only OK / NO / ASSIGN are understood. Any other text is ignored.\n  if (/^(ok|no|assign)\\b/i.test(text) && (!ONLY_OWNER_CAN_APPROVE || sender === owner)) return firstTime() ? [{ json: { kind: 'command', sender, text, config } }] : [];\n  return [];\n}\n\nif (!firstTime()) return [];\nif (sender !== owner) {\n  const store = $getWorkflowStaticData('global');\n  const today = new Date(Date.now() + TZ_OFFSET_HOURS * 3600000).toISOString().slice(0, 10);\n  store.imageCounts = Object.fromEntries(Object.entries(store.imageCounts || {}).filter(([k]) => k.startsWith(today)));\n  const k = `${today}|${sender}`;\n  if ((store.imageCounts[k] || 0) >= MAX_IMAGES_PER_DAY) return [];\n  store.imageCounts[k] = (store.imageCounts[k] || 0) + 1;\n}\nreturn [{ json: { kind: 'image', mediaKind, sender, messageId: key.id, caption: text, fileName: media.fileName || media.title || '', mimetype: media.mimetype, url: media.url, mediaKey: media.mediaKey, config } }];\n"
+      },
+      "name": "Read message",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "customerinvoice",
+        "operation": "customerinvoice.list",
+        "returnAll": true
+      },
+      "name": "List open invoices",
+      "type": "n8n-nodes-sqlaccounting.sqlAccounting",
+      "typeVersion": 1,
+      "position": [
+        440,
+        0
+      ],
+      "credentials": {
+        "sqlAccountingApi": {
+          "id": "",
+          "name": "SQL Accounting API"
+        }
+      },
+      "executeOnce": true,
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "resource": "customer",
+        "operation": "customer.list",
+        "returnAll": true
+      },
+      "name": "List customers",
+      "type": "n8n-nodes-sqlaccounting.sqlAccounting",
+      "typeVersion": 1,
+      "position": [
+        660,
+        0
+      ],
+      "credentials": {
+        "sqlAccountingApi": {
+          "id": "",
+          "name": "SQL Accounting API"
+        }
+      },
+      "executeOnce": true,
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ $('Read message').first().json.kind }}",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              },
+              "rightValue": "image"
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "name": "Is it a screenshot?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        880,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "options": {},
+        "url": "https://www.wasenderapi.com/api/decrypt-media",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBearerAuth",
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ data: { messages: { key: { id: $('Read message').first().json.messageId }, message: { [$('Read message').first().json.mediaKind === 'document' ? 'documentMessage' : 'imageMessage']: { url: $('Read message').first().json.url, mimetype: $('Read message').first().json.mimetype, mediaKey: $('Read message').first().json.mediaKey } } } } }) }}"
+      },
+      "name": "Decrypt image link",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1100,
+        -200
+      ],
+      "credentials": {
+        "httpBearerAuth": {
+          "id": "",
+          "name": "WASender API key"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "file"
+            }
+          }
+        },
+        "url": "={{ $json.publicUrl }}"
+      },
+      "name": "Download image",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1320,
+        -200
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Checks the downloaded file is a usable image or PDF, and writes the question for Claude. The file itself is passed on.\nconst read = $('Read message').first().json;\nconst fail = (problem, text) => [{ json: { problem, to: '+' + read.sender, text } }];\n\nconst item = $input.first();\nconst buf = item.binary?.data ? await this.helpers.getBinaryDataBuffer(0, 'data') : null;\nif (!buf || !buf.length) return fail('download', \"Sorry, I couldn't open that file. Please send it again.\");\n\n// Trust the file's first bytes, not the label WhatsApp gave it.\nconst isPrefix = (...bytes) => bytes.every((b, i) => buf[i] === b);\nlet mediaType = '';\nlet ext = '';\nif (isPrefix(0xff, 0xd8, 0xff)) { mediaType = 'image/jpeg'; ext = 'jpg'; }\nelse if (isPrefix(0x89, 0x50, 0x4e, 0x47)) { mediaType = 'image/png'; ext = 'png'; }\nelse if (isPrefix(0x47, 0x49, 0x46, 0x38)) { mediaType = 'image/gif'; ext = 'gif'; }\nelse if (buf.slice(0, 4).toString() === 'RIFF' && buf.slice(8, 12).toString() === 'WEBP') { mediaType = 'image/webp'; ext = 'webp'; }\nelse if (isPrefix(0x25, 0x50, 0x44, 0x46)) { mediaType = 'application/pdf'; ext = 'pdf'; }\nif (!mediaType) return fail('type', 'Sorry, I can only read screenshots (JPEG or PNG) or PDF receipts.');\nconst isPdf = mediaType === 'application/pdf';\nif (buf.length > (isPdf ? 10 : 4.5) * 1024 * 1024) return fail('size', 'That file is too large. Please send a smaller screenshot or PDF.');\n\nconst prompt = 'You read Malaysian bank transfer and e-wallet payment receipts (screenshots or PDFs): DuitNow, FPX, Maybank2u, CIMB, Public Bank, TNG and similar. ' +\n  'Extract only what is clearly shown. Never guess or fill in a missing value: use an empty string, or null for the amount. ' +\n  'If this is not a payment confirmation or transfer receipt, set is_payment_proof to false. ' +\n  'Return ONLY a JSON object, with no other text and no markdown, with exactly these keys: ' +\n  'is_payment_proof (boolean), amount (number in MYR without a currency symbol, or null), currency (for example MYR), transfer_date (YYYY-MM-DD, or empty), ' +\n  'payer_name (the sender account name), recipient_name, reference (any note, reference or remark typed by the payer, for example invoice numbers), ' +\n  'transaction_id (the bank reference or transaction number), bank_or_app, status (the status wording shown, for example successful, pending, failed).' +\n  (read.caption ? ` The sender also wrote: \"${read.caption}\"` : '');\nreturn [{ json: { problem: '', isPdf, mediaType, uploadName: `payment-receipt.${ext}`, prompt }, binary: item.binary }];\n"
+      },
+      "name": "Check file",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1540,
+        -200
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ $json.problem }}",
+              "operator": {
+                "type": "string",
+                "operation": "empty"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "name": "Image usable?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1760,
+        -200
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "file",
+        "inputType": "binary",
+        "options": {
+          "fileName": "={{ $json.uploadName }}"
+        }
+      },
+      "name": "Upload a file",
+      "type": "@n8n/n8n-nodes-langchain.anthropic",
+      "typeVersion": 1,
+      "position": [
+        1980,
+        -300
+      ],
+      "credentials": {
+        "anthropicApi": {
+          "id": "",
+          "name": "Anthropic API"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ $('Check file').first().json.isPdf }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "name": "Is it a PDF?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2200,
+        -300
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "document",
+        "modelId": {
+          "__rl": true,
+          "value": "claude-sonnet-5-5",
+          "mode": "list",
+          "cachedResultName": "claude-sonnet-5-5"
+        },
+        "text": "={{ $('Check file').first().json.prompt }}",
+        "documentUrls": "={{ $json.url }}",
+        "options": {
+          "maxTokens": 800
+        }
+      },
+      "name": "Analyze document",
+      "type": "@n8n/n8n-nodes-langchain.anthropic",
+      "typeVersion": 1,
+      "position": [
+        2420,
+        -400
+      ],
+      "credentials": {
+        "anthropicApi": {
+          "id": "",
+          "name": "Anthropic API"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "resource": "image",
+        "modelId": {
+          "__rl": true,
+          "value": "claude-sonnet-5-5",
+          "mode": "list",
+          "cachedResultName": "claude-sonnet-5-5"
+        },
+        "text": "={{ $('Check file').first().json.prompt }}",
+        "imageUrls": "={{ $json.url }}",
+        "options": {
+          "maxTokens": 800
+        }
+      },
+      "name": "Analyze image",
+      "type": "@n8n/n8n-nodes-langchain.anthropic",
+      "typeVersion": 1,
+      "position": [
+        2420,
+        -200
+      ],
+      "credentials": {
+        "anthropicApi": {
+          "id": "",
+          "name": "Anthropic API"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "resource": "file",
+        "operation": "deleteFile",
+        "fileId": "={{ $('Upload a file').first().json.id }}"
+      },
+      "name": "Delete uploaded file",
+      "type": "@n8n/n8n-nodes-langchain.anthropic",
+      "typeVersion": 1,
+      "position": [
+        2660,
+        -60
+      ],
+      "credentials": {
+        "anthropicApi": {
+          "id": "",
+          "name": "Anthropic API"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Works out which customer and invoices a payment screenshot belongs to, then asks the owner to approve.\n// Nothing is written to SQL Accounting here. The sender only ever hears \"we received your proof\".\nconst DUPLICATE_HOURS = 24; // the same proof sent again within this time is treated as a duplicate\nconst num = (v) => parseFloat(v) || 0;\nconst cents = (n) => Math.round(num(n) * 100);\nconst rm = (n) => 'RM ' + num(n).toLocaleString('en-MY', { minimumFractionDigits: 2, maximumFractionDigits: 2 });\nconst norm = (s) => String(s ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '');\nconst STOP = new Set(['sdn', 'bhd', 'berhad', 'enterprise', 'trading', 'co', 'ltd', 'plt', 'the', 'and']);\nconst tokens = (s) => String(s ?? '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').split(' ').filter((t) => t && !STOP.has(t));\n\nconst read = $('Read message').first().json;\nconst cfg = read.config;\nconst sender = read.sender;\nconst senderTo = '+' + sender;\nconst ownerTo = '+' + cfg.owner;\nconst reply = (text) => [{ json: { to: senderTo, text } }];\n\n// 1. What the AI saw\n// The Anthropic node returns the answer as text. Pull the JSON object out of it, even if it is wrapped in a code fence.\nconst answer = ($input.first().json.content || []).filter((b) => b.type === 'text').map((b) => b.text).join('');\nlet proof = null;\ntry { proof = JSON.parse(answer.slice(answer.indexOf('{'), answer.lastIndexOf('}') + 1)); } catch (e) { proof = null; }\nif (!proof) return reply(\"Sorry, I couldn't read that image. Please send a clear screenshot of the transfer.\");\nif (proof.is_payment_proof !== true) return reply('Sorry, I can only read screenshots of payments. Please send the transfer confirmation.');\n\nconst publicUrl = $('Decrypt image link').first().json.publicUrl;\nconst amount = num(proof.amount);\nconst ack = `Thanks! We received your payment proof${amount > 0 ? ` of ${rm(amount)}` : ''}. We will confirm once the payment reaches our bank. - ${cfg.company}`;\nconst store = $getWorkflowStaticData('global');\nstore.pending = store.pending || {};\nconst now = Date.now();\nfor (const [id, p] of Object.entries(store.pending)) if (now - p.createdAt > 60 * 86400000) delete store.pending[id]; // forget after 60 days\n\n// 2. Duplicate screenshot?\nconst payerKey = norm(proof.payer_name);\nconst dup = Object.values(store.pending).find((p) => p.status !== 'rejected' && now - p.createdAt < DUPLICATE_HOURS * 3600000 &&\n  ((norm(proof.transaction_id) && norm(p.proof.transaction_id) === norm(proof.transaction_id)) ||\n   (amount > 0 && cents(p.proof.amount) === cents(amount) && norm(p.proof.payer_name) === payerKey && String(p.proof.transfer_date || '') === String(proof.transfer_date || ''))));\nif (dup) return reply(`Thanks, we already have this payment proof of ${rm(amount)}. We will confirm once it reaches our bank. - ${cfg.company}`);\n\nconst id = (store.nextPendingId || 0) + 1;\nstore.nextPendingId = id;\nconst base = { id, createdAt: now, sender, senderTo, status: 'pending', proof, imageUrl: publicUrl };\nconst attachment = read.mediaKind === 'document' ? { documentUrl: publicUrl, fileName: read.fileName || 'payment-proof.pdf' } : { imageUrl: publicUrl };\nconst toOwner = (p, text) => ({ json: { to: ownerTo, text, ...attachment } });\n\nif (!(amount > 0)) {\n  store.pending[id] = { ...base, customerCode: '', customerName: '', allocation: [], docamt: 0, docdate: '', canApprove: false, blockReason: 'The amount could not be read.' };\n  return [...reply(ack), toOwner(null, `Payment proof #${id} from +${sender}: the amount could not be read. Please check the image.\\nReply ASSIGN ${id} <invoice no> after checking, or NO ${id} to reject.`)];\n}\n\n// 3. Open invoices, grouped by customer\nconst nameOf = Object.fromEntries($('List customers').all().map((i) => i.json).filter((c) => c.code).map((c) => [c.code, c.companyname]));\nconst open = $('List open invoices').all().map((i) => i.json)\n  .filter((d) => d.docno && d.cancelled !== true && d.cancelled !== 'T')\n  .map((d) => ({ docno: d.docno, code: d.code, date: String(d.docdate).slice(0, 10), open: Math.round((num(d.docamt) - num(d.paymentamt)) * 100) / 100 }))\n  .filter((d) => d.open > 0.005)\n  .sort((a, b) => a.date.localeCompare(b.date) || String(a.docno).localeCompare(String(b.docno)));\nconst byCustomer = {};\nfor (const d of open) (byCustomer[d.code] ||= []).push(d);\n\n// 4. Clues. Each clue adds points for a customer.\nconst cand = {};\nconst add = (code, points, clue) => { const c = (cand[code] ||= { score: 0, clues: new Set(), refInvoices: [] }); c.score += points; c.clues.add(clue); return c; };\n\nconst text = `${proof.reference || ''} ${read.caption || ''}`;\nconst mentioned = new Set((text.match(/[A-Za-z]{1,4}[- ]?\\d{3,8}/g) || []).map(norm));\nfor (const d of open) if (mentioned.has(norm(d.docno))) add(d.code, 3, 'invoice number in the reference').refInvoices.push(d);\n\nconst exact = open.filter((d) => cents(d.open) === cents(amount));\nfor (const d of exact) add(d.code, exact.length === 1 ? 2 : 1, exact.length === 1 ? 'amount matches one open invoice' : 'amount matches an open invoice');\nfor (const [code, list] of Object.entries(byCustomer)) {\n  if (list.length >= 2 && cents(list.reduce((s, d) => s + d.open, 0)) === cents(amount)) add(code, 2, 'amount equals everything they owe');\n}\n\nconst payerTokens = new Set(tokens(proof.payer_name));\nif (payerTokens.size) {\n  for (const code of Object.keys(byCustomer)) {\n    const t = new Set(tokens(nameOf[code]));\n    const inter = [...payerTokens].filter((x) => t.has(x)).length;\n    if (t.size && inter / Math.min(payerTokens.size, t.size) >= 0.8) add(code, 2, 'payer name matches the customer');\n  }\n}\nconst phoneMap = { ...(cfg.phoneToCustomer || {}), ...(store.phoneToCustomer || {}) };\nconst known = phoneMap[sender];\nif (known) add(known, 2, 'sender number is known for this customer');\n\nconst ranked = Object.entries(cand).sort((a, b) => b[1].score - a[1].score);\nconst [topCode, top] = ranked[0] || [];\nconst second = ranked[1]?.[1];\nlet confidence = 'NONE';\nif (top && top.score >= 4 && top.clues.size >= 2 && (!second || top.score - second.score >= 2)) confidence = 'HIGH';\nelse if (top && top.score >= 2) confidence = 'LOW';\n\n// 5. Proposed allocation, oldest invoice first\nconst allocate = (list) => {\n  let left = cents(amount);\n  const out = [];\n  for (const d of list) { if (left <= 0) break; const take = Math.min(left, cents(d.open)); out.push({ docno: d.docno, amount: take / 100 }); left -= take; }\n  return { allocation: out, leftover: left / 100 };\n};\nlet customerCode = '';\nlet allocation = [];\nlet leftover = 0;\nif (top) {\n  customerCode = topCode;\n  const mine = byCustomer[topCode] || [];\n  const list = top.refInvoices.length ? top.refInvoices : exact.filter((d) => d.code === topCode).length === 1 ? exact.filter((d) => d.code === topCode) : mine;\n  ({ allocation, leftover } = allocate(list));\n}\n\n// 6. Is it safe to approve?\nconst blocks = [];\nif (!customerCode) blocks.push('No customer matched.');\nif (leftover > 0.005) blocks.push(`The payment is ${rm(leftover)} more than the open invoices. Record it by hand.`);\nif (/fail|reject|unsuccess|pending|scheduled|process/i.test(String(proof.status || ''))) blocks.push(`The screenshot shows status \"${proof.status}\", not a completed transfer.`);\nif (proof.currency && !/^(MYR|RM)$/i.test(String(proof.currency).trim())) blocks.push(`Currency is ${proof.currency}, not RM.`);\nconst today = new Date(now + 8 * 3600000).toISOString().slice(0, 10);\nconst docdate = /^\\d{4}-\\d{2}-\\d{2}$/.test(proof.transfer_date || '') && proof.transfer_date <= today ? proof.transfer_date : today;\n\nstore.pending[id] = { ...base, customerCode, customerName: nameOf[customerCode] || '', allocation, docamt: amount, docdate, canApprove: blocks.length === 0, blockReason: blocks.join(' '), confidence };\n\n// 7. Message to the owner (with the screenshot)\nconst lines = [`Payment proof #${id} from +${sender}`,\n  `${rm(amount)}${proof.transfer_date ? ` on ${proof.transfer_date}` : ''}${proof.payer_name ? ` from ${proof.payer_name}` : ''}${proof.bank_or_app ? ` via ${proof.bank_or_app}` : ''}`];\nif (proof.reference) lines.push(`Reference: ${proof.reference}`);\nif (customerCode) {\n  lines.push(`Match: ${nameOf[customerCode] || customerCode} (${confidence}) because ${[...top.clues].join(', ')}.`);\n  lines.push(`Would pay: ${allocation.map((a) => `${a.docno} ${rm(a.amount)}`).join(', ') || 'nothing'}.`);\n} else {\n  lines.push('Match: none found.');\n}\nfor (const b of blocks) lines.push(`Warning: ${b}`);\nlines.push(blocks.length ? `Reply NO ${id} to reject, or ASSIGN ${id} <invoice no> to choose invoices.` : `Reply OK ${id} to record it, NO ${id} to reject, or ASSIGN ${id} <invoice no> to choose other invoices.`);\n\nreturn [...reply(ack), toOwner(null, lines.join('\\n'))];\n"
+      },
+      "name": "Match payment",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2660,
+        -300
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "customerpayment",
+        "operation": "customerpayment.list",
+        "returnAll": true
+      },
+      "name": "List payment numbers",
+      "type": "n8n-nodes-sqlaccounting.sqlAccounting",
+      "typeVersion": 1,
+      "position": [
+        1100,
+        250
+      ],
+      "credentials": {
+        "sqlAccountingApi": {
+          "id": "",
+          "name": "SQL Accounting API"
+        }
+      },
+      "executeOnce": true,
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "jsCode": "// The owner's reply: OK 7, NO 7, or ASSIGN 7 SI-00005. Anything that would write to SQL Accounting is built here.\nconst num = (v) => parseFloat(v) || 0;\nconst cents = (n) => Math.round(num(n) * 100);\nconst rm = (n) => 'RM ' + num(n).toLocaleString('en-MY', { minimumFractionDigits: 2, maximumFractionDigits: 2 });\nconst norm = (s) => String(s ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '');\n\nconst read = $('Read message').first().json;\nconst ownerTo = '+' + read.config.owner;\nconst say = (text) => [{ json: { action: 'reply', to: ownerTo, text } }];\nconst store = $getWorkflowStaticData('global');\nconst pending = store.pending || {};\n\nconst m = read.text.match(/^(ok|no|assign)\\s+#?(\\d+)\\s*(.*)$/i);\nif (!m) return say('I understand: OK 7, NO 7, or ASSIGN 7 SI-00005 (use the number from the payment message).');\nconst verb = m[1].toLowerCase();\nconst id = m[2];\nconst p = pending[id];\nif (!p) return say(`I can't find payment #${id}. It may be older than 60 days.`);\nif (p.status !== 'pending') return say(`Payment #${id} is already ${p.status}.`);\n\nif (verb === 'no') {\n  p.status = 'rejected';\n  return say(`Rejected payment #${id} (${rm(p.docamt)}). Nothing was recorded.`);\n}\n\nif (verb === 'assign') {\n  const wanted = m[3].split(/[\\s,]+/).map(norm).filter(Boolean);\n  if (!wanted.length) return say(`Tell me which invoice, for example: ASSIGN ${id} SI-00005`);\n  const open = $('List open invoices').all().map((i) => i.json)\n    .filter((d) => d.docno && d.cancelled !== true && d.cancelled !== 'T')\n    .map((d) => ({ docno: d.docno, code: d.code, date: String(d.docdate).slice(0, 10), open: Math.round((num(d.docamt) - num(d.paymentamt)) * 100) / 100 }))\n    .filter((d) => d.open > 0.005);\n  const chosen = wanted.map((w) => open.find((d) => norm(d.docno) === w));\n  const missing = wanted.filter((w, i) => !chosen[i]);\n  if (missing.length) return say(`Not found or already paid: ${missing.join(', ')}. Nothing changed.`);\n  const codes = [...new Set(chosen.map((d) => d.code))];\n  if (codes.length > 1) return say('Those invoices belong to different customers. Nothing changed.');\n  let left = cents(p.docamt);\n  const allocation = [];\n  for (const d of chosen) { if (left <= 0) break; const take = Math.min(left, cents(d.open)); allocation.push({ docno: d.docno, amount: take / 100 }); left -= take; }\n  const nameOf = Object.fromEntries($('List customers').all().map((i) => i.json).filter((c) => c.code).map((c) => [c.code, c.companyname]));\n  p.customerCode = codes[0];\n  p.customerName = nameOf[codes[0]] || codes[0];\n  p.allocation = allocation;\n  const leftover = left / 100;\n  const status = String(p.proof.status || '');\n  const blocks = [];\n  if (leftover > 0.005) blocks.push(`The payment is ${rm(leftover)} more than those invoices. Record it by hand.`);\n  if (/fail|reject|unsuccess|pending|scheduled|process/i.test(status)) blocks.push(`The screenshot shows status \"${status}\".`);\n  p.canApprove = blocks.length === 0;\n  p.blockReason = blocks.join(' ');\n  return say(`Payment #${id} now matches ${p.customerName}: ${allocation.map((a) => `${a.docno} ${rm(a.amount)}`).join(', ')}.${p.canApprove ? ` Reply OK ${id} to record it.` : ' ' + p.blockReason}`);\n}\n\n// OK\nif (!p.canApprove) return say(`I can't record #${id}: ${p.blockReason || 'it is not ready.'} Use ASSIGN ${id} <invoice no> or NO ${id}.`);\n\n// Next free payment number. SQL Accounting's own counter can lag behind documents typed in by hand.\nconst nextDocno = (docnos) => {\n  const parsed = docnos.map((d) => String(d).match(/^(.*?)(\\d+)$/)).filter(Boolean).map((x) => ({ prefix: x[1], num: parseInt(x[2], 10), width: x[2].length }));\n  if (!parsed.length) return '';\n  const counts = {};\n  for (const x of parsed) counts[x.prefix] = (counts[x.prefix] || 0) + 1;\n  const prefix = Object.keys(counts).sort((a, b) => counts[b] - counts[a])[0];\n  const top = parsed.filter((x) => x.prefix === prefix).reduce((a, b) => (b.num > a.num ? b : a));\n  return prefix + String(top.num + 1).padStart(top.width, '0');\n};\nconst docno = nextDocno($('List payment numbers').all().map((i) => i.json.docno).filter(Boolean));\n\np.status = 'processing'; // blocks a second \"OK\" from creating the payment twice\nconst body = {\n  ...(docno ? { docno } : {}),\n  docdate: p.docdate,\n  code: p.customerCode,\n  paymentmethod: read.config.paymentMethod,\n  docamt: String(p.docamt),\n  description: `WhatsApp payment proof #${id}${p.proof.transaction_id ? ' ref ' + p.proof.transaction_id : ''}`,\n  sdsdocdetail: p.allocation.map((a) => ({ dtlkey: 0, fromdoctype: 'SI', fromdocno: a.docno, amount: String(a.amount) })),\n};\nreturn [{ json: { action: 'create', pendingId: id, body } }];\n"
+      },
+      "name": "Handle owner command",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1320,
+        250
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ $json.action }}",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              },
+              "rightValue": "create"
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "name": "Record it?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1540,
+        250
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "customerpayment",
+        "operation": "customerpayment.create",
+        "customerpayment__useRaw": true,
+        "customerpayment__rawBody": "={{ JSON.stringify($json.body) }}"
+      },
+      "name": "Create customer payment",
+      "type": "n8n-nodes-sqlaccounting.sqlAccounting",
+      "typeVersion": 1,
+      "position": [
+        1760,
+        150
+      ],
+      "credentials": {
+        "sqlAccountingApi": {
+          "id": "",
+          "name": "SQL Accounting API"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// After SQL Accounting answered: update the record, learn the sender's number, tell the owner (and the payer).\nconst NOTIFY_PAYER = true; // true: tell the person who sent the screenshot that the payment was recorded\nconst rm = (n) => 'RM ' + (parseFloat(n) || 0).toLocaleString('en-MY', { minimumFractionDigits: 2, maximumFractionDigits: 2 });\nconst cmd = $('Handle owner command').first().json;\nconst read = $('Read message').first().json;\nconst store = $getWorkflowStaticData('global');\nconst p = (store.pending || {})[cmd.pendingId];\nconst made = $input.first().json;\nconst ownerTo = '+' + read.config.owner;\n\nif (!p) return [{ json: { to: ownerTo, text: `Payment #${cmd.pendingId} was sent to SQL Accounting but I lost track of it. Please check SQL Accounting.` } }];\nif (!made.docno || made.error) {\n  p.status = 'pending'; // allow another try\n  return [{ json: { to: ownerTo, text: `Could not record #${cmd.pendingId} in SQL Accounting. ${String(made.details || made.error || 'Unknown error').slice(0, 300)}\\nNothing was recorded. Reply OK ${cmd.pendingId} to try again.` } }];\n}\np.status = 'approved';\np.docno = made.docno;\nstore.phoneToCustomer = { ...(store.phoneToCustomer || {}), [p.sender]: p.customerCode };\n\nconst out = [{ json: { to: ownerTo, text: `Recorded #${cmd.pendingId} as ${made.docno} for ${p.customerName}: ${p.allocation.map((a) => `${a.docno} ${rm(a.amount)}`).join(', ')}. I will recognise +${p.sender} as ${p.customerName} from now on.` } }];\nif (NOTIFY_PAYER && p.sender !== read.config.owner) {\n  out.push({ json: { to: p.senderTo, text: `Your payment of ${rm(p.docamt)} has been recorded. Thank you! - ${read.config.company}` } });\n}\nreturn out;\n"
+      },
+      "name": "Finish approval",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1980,
+        150
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "options": {
+          "batching": {
+            "batch": {
+              "batchSize": 1,
+              "batchInterval": 6000
+            }
+          }
+        },
+        "url": "https://www.wasenderapi.com/api/send-message",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBearerAuth",
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ to: $json.to, text: $json.text, ...($json.imageUrl ? { imageUrl: $json.imageUrl } : {}), ...($json.documentUrl ? { documentUrl: $json.documentUrl, fileName: $json.fileName || 'payment-proof.pdf' } : {}) }) }}"
+      },
+      "name": "Send WhatsApp",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2440,
+        0
+      ],
+      "credentials": {
+        "httpBearerAuth": {
+          "id": "",
+          "name": "WASender API key"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "content": "## Payment proof to receipt on WhatsApp\n\nA customer WhatsApps a bank-transfer screenshot or PDF receipt (for example a Maybank2u PDF). AI reads it, the workflow works out which customer and invoices it belongs to, and the owner approves on WhatsApp. **Nothing is recorded in SQL Accounting without the owner's OK.**\n\n**Flow**\n1. `Read message` ignores everything except images, PDF receipts and the commands OK, NO and ASSIGN. Senders other than the owner are limited to 5 images a day.\n2. `Decrypt image link` and `Download image` get the screenshot from WASender.\n3. `Check file` makes sure it is a real image or PDF. `Upload a file` and `Analyze image` / `Analyze document` (n8n's Anthropic nodes, Claude vision) extract amount, date, payer name, reference and transaction id. `Delete uploaded file` then removes the receipt from Anthropic's storage.\n4. `Match payment` scores clues: invoice number in the reference, amount equals an open invoice or all they owe, payer name, known sender number. Then it proposes how to allocate the money, oldest invoice first.\n5. The sender gets a safe reply (\"we will confirm once it reaches our bank\"). The owner gets the original file plus the proposal.\n6. Someone replies: `OK 7` records the payment, `NO 7` rejects it, `ASSIGN 7 SI-00005` picks other invoices. Proposals and answers go to OWNER_NUMBER.\n\n**Safety**\n- WARNING: `ONLY_OWNER_CAN_APPROVE` in `Read message` is false, so anyone who WhatsApps `OK 7` to the bot can record payment #7. Set it to true to accept commands only from OWNER_NUMBER\n- The sender never sees customer names, balances or invoices\n- Screenshots can be faked, so approve only after the money is in the bank\n- Duplicate screenshots (same transaction id or same amount, payer and date within 24 hours) are caught\n- Overpayments, failed or pending transfers and non-RM currencies are blocked and left for you to handle by hand\n\n**Set up** (same WASender steps as the chat workflow)\n1. Webhook URL = this workflow's Production URL, event `messages.received`\n2. Credentials: `WASender webhook secret` (Header Auth, `X-Webhook-Signature`), `WASender API key` (Bearer Auth), `Anthropic API` (used by the 3 Anthropic nodes), SQL Accounting\n3. Fill in OWNER_NUMBER, PAYMENT_METHOD and COMPANY in `Read message`\n4. Activate the workflow. Pending payments are remembered only in activated runs\n\n**WASender limits**\nTrial accounts can send 1 message a minute. Paid plans: 1 per 5 seconds. `Send WhatsApp` waits 6 seconds between messages, so on a trial change the interval to 61000.",
+        "height": 1020,
+        "width": 700,
+        "color": 4
+      },
+      "name": "Sticky Note - How this works",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -60,
+        -1160
+      ]
+    }
+  ],
+  "connections": {
+    "WASender webhook": {
+      "main": [
+        [
+          {
+            "node": "Read message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read message": {
+      "main": [
+        [
+          {
+            "node": "List open invoices",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "List open invoices": {
+      "main": [
+        [
+          {
+            "node": "List customers",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "List customers": {
+      "main": [
+        [
+          {
+            "node": "Is it a screenshot?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is it a screenshot?": {
+      "main": [
+        [
+          {
+            "node": "Decrypt image link",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "List payment numbers",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Decrypt image link": {
+      "main": [
+        [
+          {
+            "node": "Download image",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Download image": {
+      "main": [
+        [
+          {
+            "node": "Check file",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check file": {
+      "main": [
+        [
+          {
+            "node": "Image usable?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Image usable?": {
+      "main": [
+        [
+          {
+            "node": "Upload a file",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Send WhatsApp",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Upload a file": {
+      "main": [
+        [
+          {
+            "node": "Is it a PDF?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is it a PDF?": {
+      "main": [
+        [
+          {
+            "node": "Analyze document",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Analyze image",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Analyze document": {
+      "main": [
+        [
+          {
+            "node": "Delete uploaded file",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Match payment",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Analyze image": {
+      "main": [
+        [
+          {
+            "node": "Delete uploaded file",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Match payment",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Match payment": {
+      "main": [
+        [
+          {
+            "node": "Send WhatsApp",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "List payment numbers": {
+      "main": [
+        [
+          {
+            "node": "Handle owner command",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Handle owner command": {
+      "main": [
+        [
+          {
+            "node": "Record it?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Record it?": {
+      "main": [
+        [
+          {
+            "node": "Create customer payment",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Send WhatsApp",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create customer payment": {
+      "main": [
+        [
+          {
+            "node": "Finish approval",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Finish approval": {
+      "main": [
+        [
+          {
+            "node": "Send WhatsApp",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}

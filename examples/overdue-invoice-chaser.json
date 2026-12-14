@@ -1,0 +1,185 @@
+{
+  "name": "SQL Accounting - Chase overdue customers by Gmail",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "weeks",
+              "triggerAtDay": [
+                1
+              ],
+              "triggerAtHour": 9
+            }
+          ]
+        }
+      },
+      "name": "Every Monday 9am",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "customerinvoice",
+        "operation": "customerinvoice.list",
+        "returnAll": true,
+        "customerinvoice__filters": {
+          "filter": [
+            {
+              "field": "docdate",
+              "value": "={{ '2000-01-01~' + $today.minus({days:30}).toISODate() }}"
+            }
+          ]
+        }
+      },
+      "name": "List old customer invoices",
+      "type": "n8n-nodes-sqlaccounting.sqlAccounting",
+      "typeVersion": 1,
+      "position": [
+        220,
+        0
+      ],
+      "credentials": {
+        "sqlAccountingApi": {
+          "id": "",
+          "name": "SQL Accounting API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// One output item per customer. Credit terms are applied later, once customers are loaded.\nconst OUTSTANDING_FIELDS = ['outstanding', 'local_outstanding', 'balance', 'docamt'];\n\nconst today = new Date();\nconst amountOf = (inv) => {\n  for (const f of OUTSTANDING_FIELDS) {\n    const n = parseFloat(inv[f]);\n    if (!Number.isNaN(n)) return n;\n  }\n  return 0;\n};\n\nconst byCustomer = {};\nfor (const { json: inv } of $input.all()) {\n  if (inv.cancelled === true || inv.cancelled === 'T') continue;\n  const amount = amountOf(inv);\n  if (amount <= 0) continue;\n  const code = inv.code || 'UNKNOWN';\n  byCustomer[code] ??= { code, invoices: [] };\n  byCustomer[code].invoices.push({\n    docno: inv.docno,\n    docdate: String(inv.docdate).slice(0, 10),\n    amount,\n    daysOld: Math.floor((today - new Date(inv.docdate)) / 86400000),\n  });\n}\n\nreturn Object.values(byCustomer).map((json) => ({ json }));\n"
+      },
+      "name": "Group overdue by customer",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        440,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "customer",
+        "operation": "customer.list",
+        "returnAll": true
+      },
+      "name": "List customers",
+      "type": "n8n-nodes-sqlaccounting.sqlAccounting",
+      "typeVersion": 1,
+      "position": [
+        660,
+        0
+      ],
+      "credentials": {
+        "sqlAccountingApi": {
+          "id": "",
+          "name": "SQL Accounting API"
+        }
+      },
+      "alwaysOutputData": false
+    },
+    {
+      "parameters": {
+        "jsCode": "// Runs after \"List customers\". Applies each customer's credit term, finds the email, writes the reminder.\nconst TEST_MODE = true; // true = every email goes to OWNER_EMAIL. Set false to email customers.\nconst OWNER_EMAIL = 'you@example.com';\nconst COMPANY = 'Your Company Sdn Bhd';\nconst DEFAULT_TERM_DAYS = 30;\n\n// \"30 Days\" -> 30, \"C.O.D.\" -> 0, anything else -> default\nconst termDays = (term) => {\n  const t = String(term || '');\n  if (/c\\.?o\\.?d/i.test(t)) return 0;\n  const m = t.match(/\\d+/);\n  return m ? parseInt(m[0], 10) : DEFAULT_TERM_DAYS;\n};\n\nconst isEmail = (e) => typeof e === 'string' && /^[^s@]+@[^s@]+.[^s@]+$/.test(e.trim());\n\n// Prefer the main branch email, then any branch, then any email-like value anywhere on the record.\nconst emailOf = (c) => {\n  const branches = c.sdsbranch || [];\n  const main = branches.find((b) => b.branchtype === 'D') || branches[0] || {};\n  const direct = [c.email, main.email, ...branches.map((b) => b.email)].find(isEmail);\n  if (direct) return direct.trim();\n  const found = [];\n  const walk = (v) => (Array.isArray(v) ? v.forEach(walk) : v && typeof v === 'object' ? Object.values(v).forEach(walk) : isEmail(v) && found.push(v.trim()));\n  walk(c);\n  return found[0] || '';\n};\n\nconst customers = {};\nfor (const { json: c } of $input.all()) customers[c.code] = c;\n\nconst money = (n) => 'RM ' + n.toLocaleString('en-MY', { minimumFractionDigits: 2, maximumFractionDigits: 2 });\nconst out = [];\n\nfor (const { json: g } of $('Group overdue by customer').all()) {\n  const c = customers[g.code];\n  if (!c || parseFloat(c.outstanding) <= 0) continue; // unknown or fully paid customer\n\n  const grace = termDays(c.creditterm);\n  const overdue = g.invoices\n    .map((i) => ({ ...i, daysOverdue: i.daysOld - grace }))\n    .filter((i) => i.daysOverdue > 0)\n    .sort((a, b) => b.daysOverdue - a.daysOverdue);\n  if (overdue.length === 0) continue;\n\n  const owed = parseFloat(c.outstanding);\n  const customerEmail = emailOf(c);\n  const rows = overdue\n    .map((i) => `<tr><td>${i.docno}</td><td>${i.docdate}</td><td align=\"right\">${money(i.amount)}</td><td align=\"right\">${i.daysOverdue} days</td></tr>`)\n    .join('');\n  const html = `<p>Dear ${c.companyname},</p>\n<p>Our records show your account has <b>${money(owed)}</b> outstanding. The invoices below are past your ${c.creditterm || DEFAULT_TERM_DAYS + ' Days'} credit term.</p>\n<table cellpadding=\"4\"><tr><th align=\"left\">Invoice</th><th align=\"left\">Date</th><th align=\"right\">Amount</th><th align=\"right\">Overdue</th></tr>${rows}</table>\n<p>Please arrange payment at your earliest convenience. If you have already paid, kindly ignore this reminder.</p>\n<p>Thank you,<br>${COMPANY}</p>`;\n\n  const missing = !customerEmail;\n  const prefix = TEST_MODE\n    ? `[TEST - would go to ${customerEmail || 'NO EMAIL ON FILE'}] `\n    : missing ? '[NO EMAIL ON FILE] ' : '';\n  out.push({\n    json: {\n      to: TEST_MODE || missing ? OWNER_EMAIL : customerEmail,\n      subject: `${prefix}Payment reminder: ${money(owed)} outstanding`,\n      html,\n      bcc: OWNER_EMAIL,\n      customerEmail,\n      code: c.code,\n    },\n  });\n}\n\nreturn out;\n"
+      },
+      "name": "Build reminder emails",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        880,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "sendTo": "={{ $json.to }}",
+        "subject": "={{ $json.subject }}",
+        "emailType": "html",
+        "message": "={{ $json.html }}",
+        "options": {
+          "appendAttribution": false,
+          "bccList": "={{ $json.bcc }}"
+        }
+      },
+      "name": "Send Gmail",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        1100,
+        0
+      ],
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "",
+          "name": "Gmail account"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Every Monday 9am": {
+      "main": [
+        [
+          {
+            "node": "List old customer invoices",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "List old customer invoices": {
+      "main": [
+        [
+          {
+            "node": "Group overdue by customer",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Group overdue by customer": {
+      "main": [
+        [
+          {
+            "node": "List customers",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "List customers": {
+      "main": [
+        [
+          {
+            "node": "Build reminder emails",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build reminder emails": {
+      "main": [
+        [
+          {
+            "node": "Send Gmail",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}

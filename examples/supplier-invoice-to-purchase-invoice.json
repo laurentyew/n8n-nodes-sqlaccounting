@@ -1,0 +1,414 @@
+{
+  "name": "SQL Accounting - Supplier invoice PDF to purchase invoice",
+  "nodes": [
+    {
+      "parameters": {
+        "pollTimes": {
+          "item": [
+            {
+              "mode": "everyMinute"
+            }
+          ]
+        },
+        "triggerOn": "specificFolder",
+        "folderToWatch": {
+          "__rl": true,
+          "value": "",
+          "mode": "id"
+        },
+        "event": "fileCreated",
+        "options": {}
+      },
+      "name": "New file in Drive folder",
+      "type": "n8n-nodes-base.googleDriveTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "download",
+        "fileId": {
+          "__rl": true,
+          "value": "={{ $json.id }}",
+          "mode": "id"
+        },
+        "options": {}
+      },
+      "name": "Download invoice",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [
+        220,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "pdf",
+        "options": {}
+      },
+      "name": "PDF to text",
+      "type": "n8n-nodes-base.extractFromFile",
+      "typeVersion": 1,
+      "position": [
+        440,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "text": "={{ $json.text }}",
+        "schemaType": "manual",
+        "inputSchema": "{\"type\": \"object\", \"properties\": {\"supplier_name\": {\"type\": \"string\", \"description\": \"Name of the company that issued the invoice\"}, \"invoice_no\": {\"type\": \"string\", \"description\": \"The supplier's invoice number\"}, \"invoice_date\": {\"type\": \"string\", \"description\": \"Invoice date as YYYY-MM-DD\"}, \"lines\": {\"type\": \"array\", \"items\": {\"type\": \"object\", \"properties\": {\"item_code\": {\"type\": \"string\", \"description\": \"Supplier's item/product code if printed, else empty\"}, \"description\": {\"type\": \"string\"}, \"qty\": {\"type\": \"number\"}, \"unit_price\": {\"type\": \"number\", \"description\": \"Price per unit before tax\"}, \"amount\": {\"type\": \"number\", \"description\": \"Line total before tax\"}}, \"required\": [\"description\", \"qty\", \"unit_price\", \"amount\"]}}, \"subtotal\": {\"type\": \"number\", \"description\": \"Invoice total BEFORE tax\"}, \"tax_amount\": {\"type\": \"number\", \"description\": \"Total tax (SST), 0 if none\"}, \"total\": {\"type\": \"number\", \"description\": \"Grand total including tax\"}}, \"required\": [\"supplier_name\", \"invoice_no\", \"invoice_date\", \"lines\"]}",
+        "options": {
+          "systemPromptTemplate": "Extract the data from this supplier invoice (Malaysia). Dates must be YYYY-MM-DD. Copy names, numbers and amounts exactly as printed, never guess. subtotal is the amount BEFORE tax. If a value is not on the invoice, leave it out."
+        }
+      },
+      "name": "AI read invoice",
+      "type": "@n8n/n8n-nodes-langchain.informationExtractor",
+      "typeVersion": 1.2,
+      "position": [
+        660,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "model": {
+          "__rl": true,
+          "mode": "id",
+          "value": "claude-sonnet-5-5"
+        },
+        "options": {}
+      },
+      "name": "Anthropic Chat Model",
+      "type": "@n8n/n8n-nodes-langchain.lmChatAnthropic",
+      "typeVersion": 1.3,
+      "position": [
+        660,
+        220
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "supplier",
+        "operation": "supplier.list",
+        "returnAll": true
+      },
+      "name": "List suppliers",
+      "type": "n8n-nodes-sqlaccounting.sqlAccounting",
+      "typeVersion": 1,
+      "position": [
+        980,
+        0
+      ],
+      "credentials": {
+        "sqlAccountingApi": {
+          "id": "",
+          "name": "SQL Accounting API"
+        }
+      },
+      "executeOnce": true
+    },
+    {
+      "parameters": {
+        "resource": "stockitem",
+        "operation": "stockitem.list",
+        "returnAll": true
+      },
+      "name": "List stock items",
+      "type": "n8n-nodes-sqlaccounting.sqlAccounting",
+      "typeVersion": 1,
+      "position": [
+        1200,
+        0
+      ],
+      "credentials": {
+        "sqlAccountingApi": {
+          "id": "",
+          "name": "SQL Accounting API"
+        }
+      },
+      "executeOnce": true
+    },
+    {
+      "parameters": {
+        "resource": "purchaseinvoice",
+        "operation": "purchaseinvoice.list",
+        "returnAll": true
+      },
+      "name": "List purchase invoices",
+      "type": "n8n-nodes-sqlaccounting.sqlAccounting",
+      "typeVersion": 1,
+      "position": [
+        1420,
+        0
+      ],
+      "credentials": {
+        "sqlAccountingApi": {
+          "id": "",
+          "name": "SQL Accounting API"
+        }
+      },
+      "executeOnce": true,
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "jsCode": "// Match the AI-read invoice to SQL Accounting records and decide: READY (safe to post), REVIEW, or DUPLICATE.\nconst AUTO_CREATE = true; // false = never post, only email what would have been created\nconst MIN_MATCH = 0.8; // 0-1: how much of the shorter name must overlap to count as the same\nconst TOTAL_TOLERANCE = 0.05; // RM difference allowed when checking lines add up to the invoice\n\n// Not $input: the nodes before this one are the SQL lists, so the AI result is read by name.\nconst aiOut = $('AI read invoice').first().json.output;\nconst ai = aiOut || {};\nconst file = $('New file in Drive folder').first().json.name;\nconst num = (v) => parseFloat(v) || 0;\nconst round2 = (n) => Math.round(n * 100) / 100;\n\nconst SUPPLIER_STOP = new Set(['sdn', 'bhd', 'berhad', 'enterprise', 'trading', 'co', 'ltd', 'plt', 'the', 'and']);\nconst tokens = (s, stop = new Set()) =>\n  String(s ?? '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').split(' ').filter((t) => t && !stop.has(t));\n\n// Best candidate whose name overlaps enough. Returns { hit } or { ambiguous: true } or null.\nconst bestMatch = (query, candidates, nameOf, stop) => {\n  const q = new Set(tokens(query, stop));\n  if (!q.size) return null;\n  const scored = candidates\n    .map((c) => {\n      const t = new Set(tokens(nameOf(c), stop));\n      const inter = [...q].filter((x) => t.has(x)).length;\n      return { c, contain: t.size ? inter / Math.min(q.size, t.size) : 0, jac: inter / (q.size + t.size - inter || 1) };\n    })\n    .filter((s) => s.contain >= MIN_MATCH)\n    .sort((a, b) => b.contain - a.contain || b.jac - a.jac);\n  if (!scored.length) return null;\n  const [top, next] = scored;\n  if (next && next.contain === top.contain && next.jac === top.jac) return { ambiguous: true };\n  return { hit: top.c };\n};\n\nconst reasons = [];\nif (!aiOut) reasons.push('AI returned no data. Is the PDF a scan with no text?');\nconst suppliers = $('List suppliers').all().map((i) => i.json).filter((s) => s.code && s.status !== 'I');\nconst stock = $('List stock items').all().map((i) => i.json).filter((s) => s.code && s.isactive !== false);\nconst existing = $('List purchase invoices').all().map((i) => i.json).filter((p) => p.docno && p.cancelled !== true && p.cancelled !== 'T');\n\n// 1. Basic fields\nconst invoiceNo = String(ai.invoice_no ?? '').trim();\nconst date = String(ai.invoice_date ?? '').slice(0, 10);\nif (!invoiceNo) reasons.push('Supplier invoice number not found');\nif (!/^\\d{4}-\\d{2}-\\d{2}$/.test(date)) reasons.push(`Invoice date unreadable: \"${ai.invoice_date ?? ''}\"`);\nelse if (Date.parse(date) > Date.now() + 86400000) reasons.push(`Invoice date is in the future: ${date}`);\nconst lines = Array.isArray(ai.lines) ? ai.lines : [];\nif (!lines.length) reasons.push('No line items found');\n\n// 2. Supplier\nconst sm = bestMatch(ai.supplier_name, suppliers, (s) => s.companyname, SUPPLIER_STOP);\nlet supplier = null;\nif (!sm) reasons.push(`Supplier not found in SQL Accounting: \"${ai.supplier_name ?? ''}\"`);\nelse if (sm.ambiguous) reasons.push(`Supplier name matches more than one account: \"${ai.supplier_name}\"`);\nelse supplier = sm.hit;\n\n// 3. Lines\nconst matched = lines.map((l, idx) => {\n  const qty = num(l.qty);\n  const unitprice = num(l.unit_price);\n  const amount = l.amount === undefined || l.amount === null ? round2(qty * unitprice) : num(l.amount);\n  const text = `${l.item_code ?? ''} ${l.description ?? ''}`;\n  const direct = stock.find((s) => tokens(text).includes(s.code.toLowerCase()) || String(l.item_code ?? '').toLowerCase() === s.code.toLowerCase());\n  const m = direct ? { hit: direct } : bestMatch(l.description, stock, (s) => s.description);\n  const problem = !m ? 'no matching stock item' : m.ambiguous ? 'matches several stock items' : qty <= 0 ? 'quantity missing' : Math.abs(round2(qty * unitprice) - amount) > TOTAL_TOLERANCE ? `qty x price (${round2(qty * unitprice)}) differs from line amount (${amount})` : '';\n  return { n: idx + 1, description: l.description, qty, unitprice, amount, item: m && m.hit ? m.hit : null, problem };\n});\nfor (const l of matched) if (l.problem) reasons.push(`Line ${l.n} \"${l.description}\": ${l.problem}`);\n\n// 4. Lines must add up to the invoice (before tax)\nconst linesTotal = round2(matched.reduce((s, l) => s + l.amount, 0));\nconst subtotal = ai.subtotal !== undefined && ai.subtotal !== null ? num(ai.subtotal) : ai.total !== undefined && ai.total !== null ? round2(num(ai.total) - num(ai.tax_amount)) : null;\nif (subtotal === null) reasons.push('No subtotal or total on the invoice to check the lines against');\nelse if (Math.abs(linesTotal - subtotal) > TOTAL_TOLERANCE) reasons.push(`Lines add up to ${linesTotal} but the invoice says ${subtotal}`);\n\n// 5. Already entered?\nconst dup = supplier && invoiceNo\n  ? existing.find((p) => p.code === supplier.code && String(p.docnoex ?? '').trim().toLowerCase() === invoiceNo.toLowerCase())\n  : null;\n\nlet status = 'READY';\nif (dup) status = 'DUPLICATE';\nelse if (reasons.length) status = 'REVIEW';\nelse if (!AUTO_CREATE) status = 'PREVIEW';\n\n// SQL Accounting numbers new documents itself, but its counter can lag behind documents that were\n// imported or created with typed-in numbers, which fails with \"duplicate PH_PI_CODE\". So pick the next\n// free number ourselves: the highest number in the most-used prefix, plus 1. Cancelled documents count,\n// they still own their number. If no number pattern is found, leave docno out and let SQL decide.\nconst nextDocno = (docnos) => {\n  const parsed = docnos.map((d) => String(d).match(/^(.*?)(\\d+)$/)).filter(Boolean)\n    .map((m) => ({ prefix: m[1], num: parseInt(m[2], 10), width: m[2].length }));\n  if (!parsed.length) return '';\n  const counts = {};\n  for (const p of parsed) counts[p.prefix] = (counts[p.prefix] || 0) + 1;\n  const prefix = Object.keys(counts).sort((a, b) => counts[b] - counts[a])[0];\n  const same = parsed.filter((p) => p.prefix === prefix);\n  const top = same.reduce((a, b) => (b.num > a.num ? b : a));\n  return prefix + String(top.num + 1).padStart(top.width, '0');\n};\nconst docno = nextDocno($('List purchase invoices').all().map((i) => i.json.docno).filter(Boolean));\n\nconst body = status === 'READY' ? {\n  ...(docno ? { docno } : {}),\n  code: supplier.code,\n  docdate: date,\n  docnoex: invoiceNo,\n  description: `Auto-entered from ${file}`,\n  sdsdocdetail: matched.map((l) => ({\n    itemcode: l.item.code,\n    description: l.item.description,\n    qty: String(l.qty),\n    uom: 'UNIT',\n    unitprice: String(l.unitprice),\n  })),\n} : null;\n\nreturn [{ json: { status, reasons, file, invoiceNo, date, supplier: supplier ? { code: supplier.code, name: supplier.companyname } : null, supplierRead: ai.supplier_name, lines: matched.map((l) => ({ n: l.n, description: l.description, qty: l.qty, unitprice: l.unitprice, amount: l.amount, itemcode: l.item ? l.item.code : '', problem: l.problem })), linesTotal, subtotal, duplicateOf: dup ? dup.docno : '', body } }];\n"
+      },
+      "name": "Match and validate",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1640,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "is-ready",
+              "leftValue": "={{ $json.status }}",
+              "rightValue": "READY",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "name": "All checks passed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1860,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "purchaseinvoice",
+        "operation": "purchaseinvoice.create",
+        "purchaseinvoice__useRaw": true,
+        "purchaseinvoice__rawBody": "={{ JSON.stringify($json.body) }}"
+      },
+      "name": "Create purchase invoice",
+      "type": "n8n-nodes-sqlaccounting.sqlAccounting",
+      "typeVersion": 1,
+      "position": [
+        2080,
+        -100
+      ],
+      "credentials": {
+        "sqlAccountingApi": {
+          "id": "",
+          "name": "SQL Accounting API"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Runs once. Emails the owner what happened to the supplier invoice.\nconst OWNER_EMAIL = ''; // required: who is told about every invoice\nconst COMPANY = ''; // required: your company name\n\nif (!OWNER_EMAIL || !COMPANY) throw new Error('Set OWNER_EMAIL and COMPANY at the top of \"Email owner\".');\n\nconst esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\nconst money = (n) => 'RM ' + Number(n || 0).toLocaleString('en-MY', { minimumFractionDigits: 2, maximumFractionDigits: 2 });\nconst table = (head, rows) =>\n  `<table cellpadding=\"4\" border=\"1\" style=\"border-collapse:collapse\"><tr>${head.map((h) => `<th>${h}</th>`).join('')}</tr>${rows.map((r) => `<tr>${r.map((v) => `<td>${v}</td>`).join('')}</tr>`).join('')}</table>`;\n\nconst r = $('Match and validate').first().json;\nconst made = $input.first().json;\nconst failed = r.status === 'READY' && (!made.docno || made.error);\n\nconst lineTable = table(['#', 'Description on invoice', 'Stock item', 'Qty', 'Unit price', 'Amount', 'Issue'],\n  r.lines.map((l) => [l.n, esc(l.description), esc(l.itemcode), l.qty, money(l.unitprice), money(l.amount), esc(l.problem)]));\n\nconst headline = {\n  READY: failed ? `FAILED to create the purchase invoice for ${r.file}` : `Purchase invoice ${made.docno} created`,\n  PREVIEW: `Would create a purchase invoice (auto-create is off)`,\n  REVIEW: `Needs your review, nothing was posted`,\n  DUPLICATE: `Already entered as ${r.duplicateOf}, nothing was posted`,\n}[r.status];\n\nlet html = `<p><b>${esc(headline)}</b></p>\n<p>File: ${esc(r.file)}<br>Supplier on invoice: ${esc(r.supplierRead)}${r.supplier ? ` (matched ${esc(r.supplier.code)})` : ''}<br>Invoice no: ${esc(r.invoiceNo)} &nbsp; Date: ${esc(r.date)}<br>Lines total: ${money(r.linesTotal)} &nbsp; Invoice subtotal: ${r.subtotal === null ? 'n/a' : money(r.subtotal)}</p>`;\nif (r.reasons.length) html += `<p><b>Why:</b></p><ul>${r.reasons.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>`;\nif (failed && made.error) html += `<p>SQL Accounting said: ${esc(JSON.stringify(made.error))}</p>`;\nhtml += lineTable + `<p>${esc(COMPANY)} supplier invoice automation</p>`;\n\nreturn [{ json: {\n  to: OWNER_EMAIL,\n  subject: `Supplier invoice ${r.invoiceNo || r.file}: ${r.status === 'READY' && !failed ? 'created ' + made.docno : failed ? 'FAILED' : r.status}`,\n  html,\n} }];\n"
+      },
+      "name": "Email owner",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2300,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "sendTo": "={{ $json.to }}",
+        "subject": "={{ $json.subject }}",
+        "emailType": "html",
+        "message": "={{ $json.html }}",
+        "options": {
+          "appendAttribution": false
+        }
+      },
+      "name": "Send Gmail",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        2520,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## Supplier invoice PDF \u2192 purchase invoice\n\nDrop a supplier's PDF invoice in the Drive folder. It is read by AI and entered in SQL Accounting **only if every check passes**.\n\n**1. Read**\n`PDF to text` \u2192 `AI read invoice` (Claude): supplier, invoice no, date, lines, subtotal.\n\n**2. Match to SQL Accounting**\n`List suppliers`, `List stock items`, `List purchase invoices` \u2192 `Match and validate`:\n- supplier name matches one SQL supplier\n- every line matches one stock item\n- qty x price = line amount, and lines add up to the invoice subtotal\n- not already entered (same supplier + invoice no)\n\n**3. Decide**\nPass \u2192 `Create purchase invoice`. Any check fails \u2192 nothing is posted, you get the reasons.\n\n**4. Tell the owner**\n`Email owner` always sends: created (with doc no), needs review, or duplicate.\n\n**Before you run**\n- Set `OWNER_EMAIL` and `COMPANY` in `Email owner`\n- Set the Drive folder, attach Drive, Anthropic, SQL Accounting and Gmail credentials\n- Try it on a test company first. `AUTO_CREATE = false` in `Match and validate` emails a preview without posting\n- Text PDFs only. Tax (SST) is not posted",
+        "height": 700,
+        "width": 640,
+        "color": 4
+      },
+      "name": "Sticky Note - How this works",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -60,
+        -800
+      ]
+    }
+  ],
+  "connections": {
+    "New file in Drive folder": {
+      "main": [
+        [
+          {
+            "node": "Download invoice",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Download invoice": {
+      "main": [
+        [
+          {
+            "node": "PDF to text",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "PDF to text": {
+      "main": [
+        [
+          {
+            "node": "AI read invoice",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Anthropic Chat Model": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "AI read invoice",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AI read invoice": {
+      "main": [
+        [
+          {
+            "node": "List suppliers",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "List suppliers": {
+      "main": [
+        [
+          {
+            "node": "List stock items",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "List stock items": {
+      "main": [
+        [
+          {
+            "node": "List purchase invoices",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "List purchase invoices": {
+      "main": [
+        [
+          {
+            "node": "Match and validate",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Match and validate": {
+      "main": [
+        [
+          {
+            "node": "All checks passed?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "All checks passed?": {
+      "main": [
+        [
+          {
+            "node": "Create purchase invoice",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Email owner",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create purchase invoice": {
+      "main": [
+        [
+          {
+            "node": "Email owner",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Email owner": {
+      "main": [
+        [
+          {
+            "node": "Send Gmail",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}

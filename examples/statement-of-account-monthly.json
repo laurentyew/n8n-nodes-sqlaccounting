@@ -1,0 +1,217 @@
+{
+  "name": "SQL Accounting - Month-end statement of account by Gmail",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "months",
+              "triggerAtDayOfMonth": 1,
+              "triggerAtHour": 9
+            }
+          ]
+        }
+      },
+      "name": "1st of month 9am",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "customerinvoice",
+        "operation": "customerinvoice.list",
+        "returnAll": true,
+        "customerinvoice__filters": {
+          "filter": [
+            {
+              "field": "docdate",
+              "value": "={{ '2000-01-01~' + $today.toISODate() }}"
+            }
+          ]
+        }
+      },
+      "name": "List invoices",
+      "type": "n8n-nodes-sqlaccounting.sqlAccounting",
+      "typeVersion": 1,
+      "position": [
+        220,
+        0
+      ],
+      "credentials": {
+        "sqlAccountingApi": {
+          "id": "",
+          "name": "SQL Accounting API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "resource": "customerpayment",
+        "operation": "customerpayment.list",
+        "returnAll": true,
+        "customerpayment__filters": {
+          "filter": [
+            {
+              "field": "docdate",
+              "value": "={{ '2000-01-01~' + $today.toISODate() }}"
+            }
+          ]
+        }
+      },
+      "name": "List customer payments",
+      "type": "n8n-nodes-sqlaccounting.sqlAccounting",
+      "typeVersion": 1,
+      "position": [
+        440,
+        0
+      ],
+      "credentials": {
+        "sqlAccountingApi": {
+          "id": "",
+          "name": "SQL Accounting API"
+        }
+      },
+      "executeOnce": true
+    },
+    {
+      "parameters": {
+        "jsCode": "// One item per customer: open invoices (docamt - paymentamt) plus payments not yet applied to an invoice.\nconst num = (v) => parseFloat(v) || 0;\nconst live = (d) => d.cancelled !== true && d.cancelled !== 'T';\nconst today = new Date();\n\nconst byCustomer = {};\nfor (const { json: inv } of $('List invoices').all()) {\n  if (!live(inv) || !inv.docno) continue;\n  const amount = Math.round((num(inv.docamt) - num(inv.paymentamt)) * 100) / 100;\n  if (amount <= 0) continue;\n  const code = inv.code || 'UNKNOWN';\n  byCustomer[code] ??= { code, invoices: [], credits: [] };\n  byCustomer[code].invoices.push({\n    docno: inv.docno,\n    docdate: String(inv.docdate).slice(0, 10),\n    amount,\n    daysOld: Math.floor((today - new Date(inv.docdate)) / 86400000),\n  });\n}\n\n// A payment with unappliedamt > 0 is money received that no invoice has claimed yet.\nfor (const { json: p } of $('List customer payments').all()) {\n  if (!live(p) || !p.docno) continue;\n  const amount = num(p.unappliedamt);\n  if (amount <= 0 || !byCustomer[p.code]) continue;\n  byCustomer[p.code].credits.push({ docno: p.docno, docdate: String(p.docdate).slice(0, 10), amount });\n}\n\nreturn Object.values(byCustomer).map((json) => ({ json }));\n"
+      },
+      "name": "Group open invoices by customer",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "customer",
+        "operation": "customer.get",
+        "pathParamCode": "={{ $json.code }}"
+      },
+      "name": "Get customer",
+      "type": "n8n-nodes-sqlaccounting.sqlAccounting",
+      "typeVersion": 1,
+      "position": [
+        880,
+        0
+      ],
+      "credentials": {
+        "sqlAccountingApi": {
+          "id": "",
+          "name": "SQL Accounting API"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Runs once after \"Get customer\". One statement email per customer who owes money and has an email on file.\n// Anyone not sent, and any ledger mismatch, is listed in one summary email to the owner.\nconst OWNER_EMAIL = ''; // required: gets a BCC of every statement + the summary\nconst COMPANY = ''; // required: your company name, shown in the email sign-off\n\nif (!OWNER_EMAIL || !COMPANY) throw new Error('Set OWNER_EMAIL and COMPANY at the top of \"Build statements\".');\n\nconst isEmail = (e) => typeof e === 'string' && /^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(e.trim());\nconst esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\nconst sum = (list) => list.reduce((s, x) => s + x.amount, 0);\n\n// Prefer the main branch email, then any branch, then any email-like value anywhere on the record.\nconst emailOf = (c) => {\n  const branches = c.sdsbranch || [];\n  const main = branches.find((b) => b.branchtype === 'D') || branches[0] || {};\n  const direct = [c.email, main.email, ...branches.map((b) => b.email)].find(isEmail);\n  if (direct) return direct.trim();\n  const found = [];\n  const walk = (v) => (Array.isArray(v) ? v.forEach(walk) : v && typeof v === 'object' ? Object.values(v).forEach(walk) : isEmail(v) && found.push(v.trim()));\n  walk(c);\n  return found[0] || '';\n};\n\n// \"Get customer\" items replace the grouped items, so match them back to the groups by customer code.\nconst customers = {};\nfor (const { json: c } of $input.all()) if (c.code && !c.error) customers[c.code] = c;\n\nconst money = (n) => 'RM ' + n.toLocaleString('en-MY', { minimumFractionDigits: 2, maximumFractionDigits: 2 });\nconst BUCKETS = [\n  { label: 'Current (0-30)', test: (d) => d <= 30 },\n  { label: '31-60 days', test: (d) => d > 30 && d <= 60 },\n  { label: '61-90 days', test: (d) => d > 60 && d <= 90 },\n  { label: 'Over 90 days', test: (d) => d > 90 },\n];\nconst asAt = new Date().toISOString().slice(0, 10);\nconst out = [];\nconst skipped = [];\nconst mismatches = [];\n\nfor (const { json: g } of $('Group open invoices by customer').all()) {\n  const c = customers[g.code];\n  const invoices = [...g.invoices].sort((a, b) => a.docdate.localeCompare(b.docdate));\n  const credits = [...g.credits].sort((a, b) => a.docdate.localeCompare(b.docdate));\n  const invoiceTotal = sum(invoices);\n  const balance = Math.round((invoiceTotal - sum(credits)) * 100) / 100;\n\n  if (!c) { skipped.push({ code: g.code, name: '(customer record not found)', total: balance, reason: 'unknown customer' }); continue; }\n  if (balance <= 0) { skipped.push({ code: c.code, name: c.companyname, total: balance, reason: 'nothing owed after payments' }); continue; }\n  const customerEmail = emailOf(c);\n  if (!customerEmail) { skipped.push({ code: c.code, name: c.companyname, total: balance, reason: 'no email on file' }); continue; }\n\n  // The ledger balance on the customer record is the source of truth; flag any difference to the owner.\n  const ledger = parseFloat(c.outstanding);\n  if (!Number.isNaN(ledger) && Math.abs(ledger - balance) > 0.01) {\n    mismatches.push({ code: c.code, name: c.companyname, statement: balance, ledger });\n  }\n\n  const aging = BUCKETS.map((b) => ({\n    label: b.label,\n    amount: sum(invoices.filter((i) => b.test(i.daysOld))),\n  }));\n  const agingHead = aging.map((a) => `<th align=\"right\">${a.label}</th>`).join('');\n  const agingRow = aging.map((a) => `<td align=\"right\">${money(a.amount)}</td>`).join('');\n  const invoiceRows = invoices\n    .map((i) => `<tr><td>${esc(i.docno)}</td><td>${i.docdate}</td><td align=\"right\">${i.daysOld}</td><td align=\"right\">${money(i.amount)}</td></tr>`)\n    .join('');\n  const creditRows = credits\n    .map((p) => `<tr><td>Payment ${esc(p.docno)} (not yet applied)</td><td>${p.docdate}</td><td></td><td align=\"right\">-${money(p.amount)}</td></tr>`)\n    .join('');\n\n  const html = `<p>Dear ${esc(c.companyname)},</p>\n<p>Please find your statement of account as at <b>${asAt}</b>.</p>\n<table cellpadding=\"4\" border=\"1\" style=\"border-collapse:collapse\"><tr>${agingHead}<th align=\"right\">Invoices total</th></tr>\n<tr>${agingRow}<td align=\"right\"><b>${money(invoiceTotal)}</b></td></tr></table>\n<p><b>Account activity</b></p>\n<table cellpadding=\"4\" border=\"1\" style=\"border-collapse:collapse\"><tr><th align=\"left\">Document</th><th align=\"left\">Date</th><th align=\"right\">Age (days)</th><th align=\"right\">Amount</th></tr>${invoiceRows}${creditRows}\n<tr><td colspan=\"3\" align=\"right\"><b>Balance due</b></td><td align=\"right\"><b>${money(balance)}</b></td></tr></table>\n<p>If you have already paid, kindly ignore this statement. Please reply to this email if anything looks wrong.</p>\n<p>Thank you,<br>${esc(COMPANY)}</p>`;\n\n  out.push({\n    json: {\n      to: customerEmail,\n      subject: `Statement of account ${asAt} - ${money(balance)} due`,\n      html,\n      bcc: OWNER_EMAIL,\n      code: c.code,\n    },\n  });\n}\n\n// One summary email so the owner sees who was sent, who was missed, and anything that does not tie to the ledger.\nconst table = (head, rows) =>\n  `<table cellpadding=\"4\" border=\"1\" style=\"border-collapse:collapse\"><tr>${head.map((h) => `<th>${h}</th>`).join('')}</tr>${rows.map((r) => `<tr>${r.map((v) => `<td>${v}</td>`).join('')}</tr>`).join('')}</table>`;\nconst sentCount = out.length;\nlet summary = `<p>${sentCount} statements emailed to customers (you are BCC'd on each).</p>`;\nif (skipped.length) {\n  summary += `<p><b>Not sent (${skipped.length}):</b></p>` + table(['Code', 'Customer', 'Balance', 'Reason'],\n    skipped.map((s) => [esc(s.code), esc(s.name), money(s.total), s.reason]));\n}\nif (mismatches.length) {\n  summary += `<p><b>Does not match ledger balance (${mismatches.length}):</b></p>` + table(['Code', 'Customer', 'Statement', 'Ledger'],\n    mismatches.map((m) => [esc(m.code), esc(m.name), money(m.statement), money(m.ledger)]));\n}\nout.push({\n  json: {\n    to: OWNER_EMAIL,\n    subject: `Statements ${asAt}: ${sentCount} sent, ${skipped.length} not sent`,\n    html: summary,\n    bcc: '',\n    code: 'SUMMARY',\n  },\n});\n\nreturn out;\n"
+      },
+      "name": "Build statements",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1100,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "sendTo": "={{ $json.to }}",
+        "subject": "={{ $json.subject }}",
+        "emailType": "html",
+        "message": "={{ $json.html }}",
+        "options": {
+          "appendAttribution": false,
+          "bccList": "={{ $json.bcc }}"
+        }
+      },
+      "name": "Send Gmail",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        1320,
+        0
+      ]
+    }
+  ],
+  "connections": {
+    "1st of month 9am": {
+      "main": [
+        [
+          {
+            "node": "List invoices",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "List invoices": {
+      "main": [
+        [
+          {
+            "node": "List customer payments",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "List customer payments": {
+      "main": [
+        [
+          {
+            "node": "Group open invoices by customer",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Group open invoices by customer": {
+      "main": [
+        [
+          {
+            "node": "Get customer",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get customer": {
+      "main": [
+        [
+          {
+            "node": "Build statements",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build statements": {
+      "main": [
+        [
+          {
+            "node": "Send Gmail",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}

@@ -1,0 +1,403 @@
+{
+  "name": "SQL Accounting - Weekly owner dashboard by Gmail",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "weeks",
+              "triggerAtDay": [
+                1
+              ],
+              "triggerAtHour": 9
+            }
+          ]
+        }
+      },
+      "name": "Every Monday 9am",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "customerinvoice",
+        "operation": "customerinvoice.list",
+        "returnAll": true,
+        "customerinvoice__filters": {
+          "filter": [
+            {
+              "field": "docdate",
+              "value": "={{ '2000-01-01' + '~' + $today.toISODate() }}"
+            }
+          ]
+        }
+      },
+      "name": "List invoices",
+      "type": "n8n-nodes-sqlaccounting.sqlAccounting",
+      "typeVersion": 1,
+      "position": [
+        220,
+        0
+      ],
+      "credentials": {
+        "sqlAccountingApi": {
+          "id": "",
+          "name": "SQL Accounting API"
+        }
+      },
+      "executeOnce": true,
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "resource": "cashsales",
+        "operation": "cashsales.list",
+        "returnAll": true,
+        "cashsales__filters": {
+          "filter": [
+            {
+              "field": "docdate",
+              "value": "={{ $today.minus({days:14}).toISODate() + '~' + $today.toISODate() }}"
+            }
+          ]
+        }
+      },
+      "name": "List cash sales",
+      "type": "n8n-nodes-sqlaccounting.sqlAccounting",
+      "typeVersion": 1,
+      "position": [
+        440,
+        0
+      ],
+      "credentials": {
+        "sqlAccountingApi": {
+          "id": "",
+          "name": "SQL Accounting API"
+        }
+      },
+      "executeOnce": true,
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "resource": "salescreditnote",
+        "operation": "salescreditnote.list",
+        "returnAll": true,
+        "salescreditnote__filters": {
+          "filter": [
+            {
+              "field": "docdate",
+              "value": "={{ $today.minus({days:14}).toISODate() + '~' + $today.toISODate() }}"
+            }
+          ]
+        }
+      },
+      "name": "List credit notes",
+      "type": "n8n-nodes-sqlaccounting.sqlAccounting",
+      "typeVersion": 1,
+      "position": [
+        660,
+        0
+      ],
+      "credentials": {
+        "sqlAccountingApi": {
+          "id": "",
+          "name": "SQL Accounting API"
+        }
+      },
+      "executeOnce": true,
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "resource": "customerpayment",
+        "operation": "customerpayment.list",
+        "returnAll": true,
+        "customerpayment__filters": {
+          "filter": [
+            {
+              "field": "docdate",
+              "value": "={{ $today.minus({days:14}).toISODate() + '~' + $today.toISODate() }}"
+            }
+          ]
+        }
+      },
+      "name": "List customer payments",
+      "type": "n8n-nodes-sqlaccounting.sqlAccounting",
+      "typeVersion": 1,
+      "position": [
+        880,
+        0
+      ],
+      "credentials": {
+        "sqlAccountingApi": {
+          "id": "",
+          "name": "SQL Accounting API"
+        }
+      },
+      "executeOnce": true,
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "resource": "supplierpayment",
+        "operation": "supplierpayment.list",
+        "returnAll": true,
+        "supplierpayment__filters": {
+          "filter": [
+            {
+              "field": "docdate",
+              "value": "={{ $today.minus({days:14}).toISODate() + '~' + $today.toISODate() }}"
+            }
+          ]
+        }
+      },
+      "name": "List supplier payments",
+      "type": "n8n-nodes-sqlaccounting.sqlAccounting",
+      "typeVersion": 1,
+      "position": [
+        1100,
+        0
+      ],
+      "credentials": {
+        "sqlAccountingApi": {
+          "id": "",
+          "name": "SQL Accounting API"
+        }
+      },
+      "executeOnce": true,
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "resource": "customer",
+        "operation": "customer.list",
+        "returnAll": true
+      },
+      "name": "List customers",
+      "type": "n8n-nodes-sqlaccounting.sqlAccounting",
+      "typeVersion": 1,
+      "position": [
+        1320,
+        0
+      ],
+      "credentials": {
+        "sqlAccountingApi": {
+          "id": "",
+          "name": "SQL Accounting API"
+        }
+      },
+      "executeOnce": true,
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "resource": "supplier",
+        "operation": "supplier.list",
+        "returnAll": true
+      },
+      "name": "List suppliers",
+      "type": "n8n-nodes-sqlaccounting.sqlAccounting",
+      "typeVersion": 1,
+      "position": [
+        1540,
+        0
+      ],
+      "credentials": {
+        "sqlAccountingApi": {
+          "id": "",
+          "name": "SQL Accounting API"
+        }
+      },
+      "executeOnce": true,
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "resource": "stockitem",
+        "operation": "stockitem.list",
+        "returnAll": true
+      },
+      "name": "List stock items",
+      "type": "n8n-nodes-sqlaccounting.sqlAccounting",
+      "typeVersion": 1,
+      "position": [
+        1760,
+        0
+      ],
+      "credentials": {
+        "sqlAccountingApi": {
+          "id": "",
+          "name": "SQL Accounting API"
+        }
+      },
+      "executeOnce": true,
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "jsCode": "// Builds the weekly owner snapshot email from the lists pulled earlier in the flow.\nconst OWNER_EMAIL = ''; // required: who receives the weekly snapshot\nconst COMPANY = ''; // required: your company name\nconst TZ_OFFSET_HOURS = 8; // Malaysia is UTC+8; keeps \"today\" correct when the server runs in UTC\nconst TOP_N = 5;\n\nif (!OWNER_EMAIL || !COMPANY) throw new Error('Set OWNER_EMAIL and COMPANY at the top of \"Build dashboard\".');\n\nconst num = (v) => parseFloat(v) || 0;\nconst round2 = (n) => Math.round(n * 100) / 100;\nconst esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\nconst money = (n) => (n < 0 ? '-' : '') + 'RM ' + Math.abs(n).toLocaleString('en-MY', { minimumFractionDigits: 2, maximumFractionDigits: 2 });\nconst live = (d) => d.docno && d.cancelled !== true && d.cancelled !== 'T';\nconst rows = (name) => $(name).all().map((i) => i.json).filter(live);\n\n// Dates as YYYY-MM-DD strings in Malaysia time.\nconst shift = (iso, days) => { const t = new Date(iso + 'T00:00:00Z'); t.setUTCDate(t.getUTCDate() + days); return t.toISOString().slice(0, 10); };\nconst today = new Date(Date.now() + TZ_OFFSET_HOURS * 3600000).toISOString().slice(0, 10);\nconst THIS = { from: shift(today, -7), to: shift(today, -1) };\nconst PREV = { from: shift(today, -14), to: shift(today, -8) };\nconst inRange = (d, r) => String(d.docdate).slice(0, 10) >= r.from && String(d.docdate).slice(0, 10) <= r.to;\nconst total = (list, r) => round2(list.filter((d) => inRange(d, r)).reduce((s, d) => s + num(d.docamt), 0));\n\nconst invoices = rows('List invoices');\nconst cashSales = rows('List cash sales');\nconst creditNotes = rows('List credit notes');\nconst receipts = rows('List customer payments');\nconst supplierPays = rows('List supplier payments');\nconst customers = $('List customers').all().map((i) => i.json).filter((c) => c.code);\nconst suppliers = $('List suppliers').all().map((i) => i.json).filter((s) => s.code);\nconst stock = $('List stock items').all().map((i) => i.json).filter((s) => s.code && s.isactive !== false && s.stockcontrol !== false);\n\n// Weekly figures\nconst week = (r) => {\n  const sales = total(invoices, r) + total(cashSales, r) - total(creditNotes, r);\n  return {\n    sales: round2(sales),\n    docs: invoices.filter((d) => inRange(d, r)).length + cashSales.filter((d) => inRange(d, r)).length,\n    cashIn: round2(total(receipts, r) + total(cashSales, r)),\n    cashOut: total(supplierPays, r),\n  };\n};\nconst cur = week(THIS);\nconst prev = week(PREV);\n\n// Receivables and overdue. Payments are assumed to clear the oldest invoices first, so\n// overdue = ledger balance minus what is not yet due (this also copes with unapplied payments).\nconst byCode = {};\nfor (const inv of invoices) {\n  const open = round2(num(inv.docamt) - num(inv.paymentamt));\n  if (open <= 0) continue;\n  const c = (byCode[inv.code] ??= { notDue: 0, oldestOverdueDays: 0 });\n  if (String(inv.duedate).slice(0, 10) >= today) c.notDue += open;\n  else c.oldestOverdueDays = Math.max(c.oldestOverdueDays, Math.round((Date.parse(today) - Date.parse(String(inv.duedate).slice(0, 10))) / 86400000));\n}\nconst debtors = customers\n  .map((c) => {\n    const owed = num(c.outstanding);\n    const info = byCode[c.code] || { notDue: 0, oldestOverdueDays: 0 };\n    const overdue = round2(Math.min(Math.max(owed - info.notDue, 0), owed));\n    return { code: c.code, name: c.companyname, owed, overdue, days: overdue > 0 ? info.oldestOverdueDays : 0 };\n  })\n  .filter((d) => d.owed > 0)\n  .sort((a, b) => b.owed - a.owed);\nconst receivables = round2(debtors.reduce((s, d) => s + d.owed, 0));\nconst overdueTotal = round2(debtors.reduce((s, d) => s + d.overdue, 0));\nconst payables = round2(suppliers.reduce((s, x) => s + num(x.outstanding), 0));\n\n// Best customers this week (invoices only)\nconst nameOf = Object.fromEntries(customers.map((c) => [c.code, c.companyname]));\nconst weekSales = {};\nfor (const inv of invoices.filter((d) => inRange(d, THIS))) weekSales[inv.code] = (weekSales[inv.code] || 0) + num(inv.docamt);\nconst best = Object.entries(weekSales).map(([code, amt]) => ({ code, name: nameOf[code] || code, amt: round2(amt) })).sort((a, b) => b.amt - a.amt).slice(0, TOP_N);\n\n// Stock below minimum\nconst low = stock\n  .map((s) => ({ code: s.code, name: s.description, bal: num(s.balsqty), min: num(s.minqty) > 0 ? num(s.minqty) : num(s.reorderlevel) }))\n  .filter((s) => s.min > 0 && s.bal < s.min)\n  .sort((a, b) => a.bal - b.bal);\n\nconst change = (now, before) => {\n  if (!before) return now ? 'new' : '-';\n  const pct = Math.round(((now - before) / Math.abs(before)) * 100);\n  return `<span style=\"color:${pct >= 0 ? '#16a34a' : '#dc2626'}\">${pct >= 0 ? '\u25b2' : '\u25bc'} ${Math.abs(pct)}%</span>`;\n};\nconst table = (head, body, align = []) =>\n  `<table cellpadding=\"5\" border=\"1\" style=\"border-collapse:collapse\"><tr>${head.map((h, i) => `<th align=\"${align[i] || 'left'}\">${h}</th>`).join('')}</tr>${body.map((r) => `<tr>${r.map((v, i) => `<td align=\"${align[i] || 'left'}\">${v}</td>`).join('')}</tr>`).join('')}</table>`;\n\nconst kpi = [\n  ['Sales', money(cur.sales), money(prev.sales), change(cur.sales, prev.sales)],\n  ['Invoices / cash sales', cur.docs, prev.docs, change(cur.docs, prev.docs)],\n  ['Cash in', money(cur.cashIn), money(prev.cashIn), change(cur.cashIn, prev.cashIn)],\n  ['Cash out (supplier payments)', money(cur.cashOut), money(prev.cashOut), change(cur.cashOut, prev.cashOut)],\n  ['Net cash', money(round2(cur.cashIn - cur.cashOut)), money(round2(prev.cashIn - prev.cashOut)), ''],\n];\n\nconst pctOverdue = receivables ? Math.round((overdueTotal / receivables) * 100) : 0;\nlet html = `<h2>Weekly snapshot: ${THIS.from} to ${THIS.to}</h2>\n<p><b>Owed to you:</b> ${money(receivables)} &nbsp; <b>Overdue:</b> <span style=\"color:${overdueTotal ? '#dc2626' : '#16a34a'}\">${money(overdueTotal)}</span> (${pctOverdue}%) &nbsp; <b>You owe suppliers:</b> ${money(payables)}</p>`;\nhtml += table(['', 'This week', 'Last week', 'Change'], kpi, ['left', 'right', 'right', 'right']);\n\nhtml += `<h3>Who owes you most</h3>` + (debtors.length\n  ? table(['Customer', 'Owes', 'Overdue', 'Oldest overdue'],\n      debtors.slice(0, TOP_N).map((d) => [esc(d.name), money(d.owed), d.overdue ? money(d.overdue) : '-', d.days ? d.days + ' days' : '-']), ['left', 'right', 'right', 'right'])\n  : '<p>Nobody owes you anything.</p>');\n\nhtml += `<h3>Best customers this week</h3>` + (best.length\n  ? table(['Customer', 'Invoiced'], best.map((b) => [esc(b.name), money(b.amt)]), ['left', 'right'])\n  : '<p>No invoices this week.</p>');\n\nhtml += `<h3>Stock below minimum (${low.length})</h3>` + (low.length\n  ? table(['Item', 'On hand', 'Minimum'], low.slice(0, TOP_N).map((s) => [esc(s.name), s.bal, s.min]), ['left', 'right', 'right']) + (low.length > TOP_N ? `<p>\u2026and ${low.length - TOP_N} more</p>` : '')\n  : '<p>All stock is above its minimum.</p>');\n\nhtml += `<p style=\"color:#666;font-size:12px\">Sales = invoices + cash sales \u2212 credit notes. Cash in = customer payments + cash sales. Cash out excludes cash purchases and expense payments. Overdue assumes payments clear the oldest invoices first.<br>${esc(COMPANY)}</p>`;\n\nreturn [{ json: {\n  to: OWNER_EMAIL,\n  subject: `Weekly snapshot ${THIS.from} to ${THIS.to}: sales ${money(cur.sales)}, overdue ${money(overdueTotal)}`,\n  html,\n} }];\n"
+      },
+      "name": "Build dashboard",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1980,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "sendTo": "={{ $json.to }}",
+        "subject": "={{ $json.subject }}",
+        "emailType": "html",
+        "message": "={{ $json.html }}",
+        "options": {
+          "appendAttribution": false
+        }
+      },
+      "name": "Send Gmail",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        2200,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## Weekly owner dashboard\n\nEvery Monday 9am an email with last week's numbers, read straight from SQL Accounting.\n\n**What you get**\n- Sales, cash in, cash out, net cash: last week vs the week before, with % change\n- Total owed to you, how much is overdue, total you owe suppliers\n- Top 5 debtors (how much, how overdue, how long)\n- Top 5 customers by sales\n- Stock items below their minimum\n\n**How it works**\n`List ...` nodes pull invoices, cash sales, credit notes, payments, customers, suppliers and stock. `Build dashboard` does all the maths and writes the email. `Send Gmail` sends it.\n\n**Good to know**\n- \"Last week\" = the 7 full days before today\n- Overdue: payments are assumed to clear the oldest invoices first\n- Cash out only counts supplier payments (not cash purchases or expenses)\n\n**Before you run**\n- Set `OWNER_EMAIL` and `COMPANY` in `Build dashboard`\n- Attach SQL Accounting and Gmail credentials",
+        "height": 560,
+        "width": 560,
+        "color": 4
+      },
+      "name": "Sticky Note - How this works",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -60,
+        -680
+      ]
+    }
+  ],
+  "connections": {
+    "Every Monday 9am": {
+      "main": [
+        [
+          {
+            "node": "List invoices",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "List invoices": {
+      "main": [
+        [
+          {
+            "node": "List cash sales",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "List cash sales": {
+      "main": [
+        [
+          {
+            "node": "List credit notes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "List credit notes": {
+      "main": [
+        [
+          {
+            "node": "List customer payments",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "List customer payments": {
+      "main": [
+        [
+          {
+            "node": "List supplier payments",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "List supplier payments": {
+      "main": [
+        [
+          {
+            "node": "List customers",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "List customers": {
+      "main": [
+        [
+          {
+            "node": "List suppliers",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "List suppliers": {
+      "main": [
+        [
+          {
+            "node": "List stock items",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "List stock items": {
+      "main": [
+        [
+          {
+            "node": "Build dashboard",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build dashboard": {
+      "main": [
+        [
+          {
+            "node": "Send Gmail",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}

@@ -1,0 +1,521 @@
+{
+  "name": "SQL Accounting - Anomaly and fraud alert (rules + AI explanations)",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "days",
+              "triggerAtHour": 7
+            }
+          ]
+        }
+      },
+      "name": "Every day 7am",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "customerinvoice",
+        "operation": "customerinvoice.list",
+        "returnAll": true,
+        "customerinvoice__filters": {
+          "filter": [
+            {
+              "field": "docdate",
+              "value": "={{ $today.minus({days:180}).toISODate() + '~' + $today.toISODate() }}"
+            }
+          ]
+        }
+      },
+      "name": "List sales invoices",
+      "type": "n8n-nodes-sqlaccounting.sqlAccounting",
+      "typeVersion": 1,
+      "position": [
+        220,
+        0
+      ],
+      "credentials": {
+        "sqlAccountingApi": {
+          "id": "",
+          "name": "SQL Accounting API"
+        }
+      },
+      "executeOnce": true,
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "resource": "purchaseinvoice",
+        "operation": "purchaseinvoice.list",
+        "returnAll": true,
+        "purchaseinvoice__filters": {
+          "filter": [
+            {
+              "field": "docdate",
+              "value": "={{ $today.minus({days:180}).toISODate() + '~' + $today.toISODate() }}"
+            }
+          ]
+        }
+      },
+      "name": "List purchase invoices",
+      "type": "n8n-nodes-sqlaccounting.sqlAccounting",
+      "typeVersion": 1,
+      "position": [
+        440,
+        0
+      ],
+      "credentials": {
+        "sqlAccountingApi": {
+          "id": "",
+          "name": "SQL Accounting API"
+        }
+      },
+      "executeOnce": true,
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "resource": "customerpayment",
+        "operation": "customerpayment.list",
+        "returnAll": true,
+        "customerpayment__filters": {
+          "filter": [
+            {
+              "field": "docdate",
+              "value": "={{ $today.minus({days:180}).toISODate() + '~' + $today.toISODate() }}"
+            }
+          ]
+        }
+      },
+      "name": "List customer payments",
+      "type": "n8n-nodes-sqlaccounting.sqlAccounting",
+      "typeVersion": 1,
+      "position": [
+        660,
+        0
+      ],
+      "credentials": {
+        "sqlAccountingApi": {
+          "id": "",
+          "name": "SQL Accounting API"
+        }
+      },
+      "executeOnce": true,
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "resource": "supplierpayment",
+        "operation": "supplierpayment.list",
+        "returnAll": true,
+        "supplierpayment__filters": {
+          "filter": [
+            {
+              "field": "docdate",
+              "value": "={{ $today.minus({days:180}).toISODate() + '~' + $today.toISODate() }}"
+            }
+          ]
+        }
+      },
+      "name": "List supplier payments",
+      "type": "n8n-nodes-sqlaccounting.sqlAccounting",
+      "typeVersion": 1,
+      "position": [
+        880,
+        0
+      ],
+      "credentials": {
+        "sqlAccountingApi": {
+          "id": "",
+          "name": "SQL Accounting API"
+        }
+      },
+      "executeOnce": true,
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "resource": "salescreditnote",
+        "operation": "salescreditnote.list",
+        "returnAll": true,
+        "salescreditnote__filters": {
+          "filter": [
+            {
+              "field": "docdate",
+              "value": "={{ $today.minus({days:180}).toISODate() + '~' + $today.toISODate() }}"
+            }
+          ]
+        }
+      },
+      "name": "List credit notes",
+      "type": "n8n-nodes-sqlaccounting.sqlAccounting",
+      "typeVersion": 1,
+      "position": [
+        1100,
+        0
+      ],
+      "credentials": {
+        "sqlAccountingApi": {
+          "id": "",
+          "name": "SQL Accounting API"
+        }
+      },
+      "executeOnce": true,
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "resource": "customer",
+        "operation": "customer.list",
+        "returnAll": true
+      },
+      "name": "List customers",
+      "type": "n8n-nodes-sqlaccounting.sqlAccounting",
+      "typeVersion": 1,
+      "position": [
+        1320,
+        0
+      ],
+      "credentials": {
+        "sqlAccountingApi": {
+          "id": "",
+          "name": "SQL Accounting API"
+        }
+      },
+      "executeOnce": true,
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "resource": "supplier",
+        "operation": "supplier.list",
+        "returnAll": true
+      },
+      "name": "List suppliers",
+      "type": "n8n-nodes-sqlaccounting.sqlAccounting",
+      "typeVersion": 1,
+      "position": [
+        1540,
+        0
+      ],
+      "credentials": {
+        "sqlAccountingApi": {
+          "id": "",
+          "name": "SQL Accounting API"
+        }
+      },
+      "executeOnce": true,
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "jsCode": "// Rule-based anomaly detection. Plain code finds the suspicious documents, the AI later only explains them.\n// Tune the numbers below to your business.\nconst NEW_DAYS = 3; // documents dated in the last N days are checked\nconst HISTORY_DAYS = 180; // how far back \"normal\" is learned from\nconst DUP_DAYS = 7; // same party + same amount within this many days = possible duplicate\nconst MIN_HISTORY = 3; // documents needed before \"unusual amount\" is judged\nconst OUTLIER_MULTIPLE = 3; // flag when amount is more than this times the party's median\nconst MIN_AMOUNT = 500; // ignore small amounts (RM) for the unusual-amount rule\nconst NEW_PARTY_LIMIT = 5000; // first-ever document with a party above this (RM) is flagged\nconst CREDIT_NOTE_LIMIT = 1000; // credit notes at or above this (RM) are flagged\nconst BACKDATE_DAYS = 30; // unpaid invoice dated this long ago but entered or edited in the last 36 hours\nconst WEEKEND_DAYS = [0]; // 0 = Sunday, 6 = Saturday. Add 6 if you never work Saturdays\nconst APPROVAL_LIMIT = 0; // RM. If you have a spending approval limit, amounts just under it are flagged. 0 = off\nconst TZ_OFFSET_HOURS = 8; // Malaysia is UTC+8\n\nconst num = (v) => parseFloat(v) || 0;\nconst round2 = (n) => Math.round(n * 100) / 100;\nconst live = (d) => d.docno && d.cancelled !== true && d.cancelled !== 'T';\nconst day = (d) => String(d.docdate).slice(0, 10);\nconst dayNum = (iso) => Date.parse(iso + 'T00:00:00Z') / 86400000;\nconst nowMs = Date.now();\nconst today = new Date(nowMs + TZ_OFFSET_HOURS * 3600000).toISOString().slice(0, 10);\nconst median = (a) => { const s = [...a].sort((x, y) => x - y); const m = Math.floor(s.length / 2); return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; };\n\nconst nameOf = {};\nfor (const { json: c } of $('List customers').all()) if (c.code) nameOf['C|' + c.code] = c.companyname;\nfor (const { json: s } of $('List suppliers').all()) if (s.code) nameOf['S|' + s.code] = s.companyname;\n\nconst SOURCES = [\n  { node: 'List sales invoices', type: 'sales invoice', side: 'C', money: false },\n  { node: 'List purchase invoices', type: 'purchase invoice', side: 'S', money: true },\n  { node: 'List customer payments', type: 'customer payment', side: 'C', money: false },\n  { node: 'List supplier payments', type: 'supplier payment', side: 'S', money: true },\n  { node: 'List credit notes', type: 'credit note', side: 'C', money: true },\n];\nconst docs = [];\nfor (const src of SOURCES) {\n  for (const { json: d } of $(src.node).all()) {\n    if (!live(d)) continue;\n    docs.push({\n      type: src.type, outgoing: src.money, docno: d.docno, code: d.code || '', date: day(d), amount: round2(num(d.docamt)),\n      paid: num(d.paymentamt), modified: num(d.lastmodified) * 1000,\n      party: nameOf[src.side + '|' + d.code] || d.companyname || d.code || '',\n    });\n  }\n}\nconst isNew = (d) => dayNum(d.date) >= dayNum(today) - NEW_DAYS;\nconst fresh = docs.filter(isNew);\nconst history = docs.filter((d) => !isNew(d) && dayNum(d.date) >= dayNum(today) - HISTORY_DAYS && d.amount > 0);\nconst rm = (n) => 'RM ' + n.toLocaleString('en-MY', { minimumFractionDigits: 2, maximumFractionDigits: 2 });\n\nconst flags = [];\nconst add = (d, rule, severity, evidence) => flags.push({ rule, severity, type: d.type, docno: d.docno, party: d.party, code: d.code, date: d.date, amount: d.amount, evidence });\n\nfor (const d of fresh) {\n  // 1. Possible duplicate: same party + amount close in time. Only the latest document in the group is flagged.\n  const twins = docs.filter((o) => o !== d && o.type === d.type && o.code === d.code && o.amount === d.amount && d.amount > 0 && Math.abs(dayNum(o.date) - dayNum(d.date)) <= DUP_DAYS);\n  const isLatest = twins.every((o) => o.date < d.date || (o.date === d.date && String(o.docno) < String(d.docno)));\n  if (twins.length && isLatest) {\n    add(d, 'Possible duplicate', d.outgoing ? 'high' : 'medium', `Same party and same amount as ${twins.map((o) => `${o.docno} (${o.date})`).join(', ')}.`);\n  }\n\n  // 2. Unusual amount compared with this party's history\n  const past = history.filter((o) => o.type === d.type && o.code === d.code);\n  if (past.length >= MIN_HISTORY) {\n    const med = median(past.map((o) => o.amount));\n    if (d.amount >= MIN_AMOUNT && med > 0 && d.amount > OUTLIER_MULTIPLE * med) {\n      const ratio = d.amount / med;\n      add(d, 'Unusual amount', ratio >= 5 ? 'high' : 'medium', `${ratio.toFixed(1)} times this party's typical ${d.type} (median ${rm(med)} over ${past.length} documents).`);\n    }\n  } else if (past.length === 0 && d.amount >= NEW_PARTY_LIMIT && d.outgoing) {\n    add(d, 'Large first document', 'medium', `First ${d.type} with this party in ${HISTORY_DAYS} days, and it is large.`);\n  }\n\n  // 3. Round amounts on money going out, when this party normally has odd amounts\n  if (d.outgoing && d.type !== 'credit note' && d.amount >= 1000 && d.amount % 1000 === 0) {\n    const roundShare = past.length ? past.filter((o) => o.amount % 1000 === 0).length / past.length : 0;\n    if (roundShare < 0.5) add(d, 'Round amount', 'low', `Exactly ${rm(d.amount)}, but this party's amounts are not usually round.`);\n  }\n\n  // 4. Weekend date on money going out\n  if (d.outgoing && WEEKEND_DAYS.includes(new Date(d.date + 'T00:00:00Z').getUTCDay())) {\n    add(d, 'Weekend date', 'low', `Dated ${d.date}, a day the business is normally closed.`);\n  }\n\n  // 5. Large credit notes\n  if (d.type === 'credit note' && d.amount >= CREDIT_NOTE_LIMIT) {\n    add(d, 'Large credit note', 'medium', `Credit note of ${rm(d.amount)} reduces what the customer owes.`);\n  }\n\n  // 6. Just under an approval limit\n  if (APPROVAL_LIMIT > 0 && d.outgoing && d.type !== 'credit note' && d.amount >= APPROVAL_LIMIT * 0.9 && d.amount < APPROVAL_LIMIT) {\n    add(d, 'Just under approval limit', 'medium', `${rm(d.amount)} is within 10% below the approval limit of ${rm(APPROVAL_LIMIT)}.`);\n  }\n}\n\n// 7. Old unpaid invoices that were entered or edited very recently (possible backdating)\nfor (const d of docs) {\n  if (!['sales invoice', 'purchase invoice'].includes(d.type) || d.paid > 0 || !d.modified) continue;\n  const ageDays = dayNum(today) - dayNum(d.date);\n  if (ageDays >= BACKDATE_DAYS && nowMs - d.modified <= 36 * 3600000 && !isNew(d)) {\n    add(d, 'Backdated or edited', 'medium', `Dated ${ageDays} days ago, but entered or changed in the last 36 hours.`);\n  }\n}\n\n// Skip anything already reported on an earlier day (remembered after each successful email)\nconst seen = $getWorkflowStaticData('global').seen || {};\nconst fresher = flags.filter((f) => !seen[`${f.rule}|${f.type}|${f.docno}`]);\nconst order = { high: 0, medium: 1, low: 2 };\nfresher.sort((a, b) => order[a.severity] - order[b.severity] || b.amount - a.amount);\nconst withIds = fresher.slice(0, 40).map((f, i) => ({ id: i + 1, ...f }));\n\nreturn [{ json: {\n  today,\n  scanned: { checked: fresh.length, history: history.length },\n  total: fresher.length,\n  flags: withIds,\n  aiInput: JSON.stringify(withIds.map((f) => ({ id: f.id, rule: f.rule, type: f.type, docno: f.docno, party: f.party, date: f.date, amount: f.amount, evidence: f.evidence }))),\n} }];\n"
+      },
+      "name": "Detect anomalies",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1760,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "has-flags",
+              "leftValue": "={{ $json.flags.length }}",
+              "rightValue": 0,
+              "operator": {
+                "type": "number",
+                "operation": "gt"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "name": "Anything flagged?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1980,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "text": "={{ $json.aiInput }}",
+        "schemaType": "manual",
+        "inputSchema": "{\"type\": \"object\", \"properties\": {\"items\": {\"type\": \"array\", \"items\": {\"type\": \"object\", \"properties\": {\"id\": {\"type\": \"number\", \"description\": \"The id of the flag, copied exactly\"}, \"priority\": {\"type\": \"string\", \"description\": \"high, medium or low\"}, \"summary\": {\"type\": \"string\", \"description\": \"One plain-English sentence, at most 25 words, saying what is unusual\"}, \"check\": {\"type\": \"string\", \"description\": \"One concrete step to verify it, at most 20 words\"}}, \"required\": [\"id\", \"priority\", \"summary\", \"check\"]}}}, \"required\": [\"items\"]}",
+        "options": {
+          "systemPromptTemplate": "You are a careful internal auditor for a small Malaysian business. You get a JSON list of documents that simple rules flagged as unusual. For each one, return its id, a priority (high, medium or low), a one-sentence plain-English summary and one concrete step to verify it. Use ONLY the facts in the list. Never invent reasons, never accuse anyone of fraud, say 'unusual'. Mention a likely harmless explanation when there is an obvious one. Do not skip any id."
+        }
+      },
+      "name": "AI explain flags",
+      "type": "@n8n/n8n-nodes-langchain.informationExtractor",
+      "typeVersion": 1.2,
+      "position": [
+        2200,
+        -120
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "model": {
+          "__rl": true,
+          "mode": "id",
+          "value": "claude-sonnet-5-5"
+        },
+        "options": {
+          "temperature": 0
+        }
+      },
+      "name": "Anthropic Chat Model",
+      "type": "@n8n/n8n-nodes-langchain.lmChatAnthropic",
+      "typeVersion": 1.3,
+      "position": [
+        2200,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Merges the AI explanations into the flags and writes the owner email.\nconst OWNER_EMAIL = ''; // required: who receives the anomaly report\nconst COMPANY = ''; // required: your company name\n\nif (!OWNER_EMAIL || !COMPANY) throw new Error('Set OWNER_EMAIL and COMPANY at the top of \"Build email\".');\n\nconst esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\nconst rm = (n) => 'RM ' + Number(n).toLocaleString('en-MY', { minimumFractionDigits: 2, maximumFractionDigits: 2 });\nconst rank = { high: 0, medium: 1, low: 2 };\nconst colour = { high: '#dc2626', medium: '#d97706', low: '#6b7280' };\n\nconst d = $('Detect anomalies').first().json;\n// When the AI step ran, its answer is this node's input. If it failed or was skipped, the rule text is used.\nconst aiItems = Array.isArray($input.first().json.output?.items) ? $input.first().json.output.items : [];\nconst byId = Object.fromEntries(aiItems.map((x) => [Number(x.id), x]));\n\nconst items = d.flags.map((f) => {\n  const ai = byId[f.id] || {};\n  const aiPriority = ['high', 'medium', 'low'].includes(ai.priority) ? ai.priority : f.severity;\n  const priority = rank[aiPriority] < rank[f.severity] ? aiPriority : f.severity; // the AI can raise a flag, never lower a high one below its rule level\n  return { ...f, priority: rank[f.severity] === 0 ? f.severity : priority, summary: ai.summary || f.evidence, check: ai.check || '' };\n}).sort((a, b) => rank[a.priority] - rank[b.priority] || b.amount - a.amount);\n\nconst count = (p) => items.filter((i) => i.priority === p).length;\nconst row = (i) => `<tr><td style=\"color:${colour[i.priority]}\"><b>${i.priority.toUpperCase()}</b></td><td>${esc(i.rule)}</td><td>${esc(i.type)}<br>${esc(i.docno)}</td><td>${esc(i.party)}</td><td align=\"right\">${rm(i.amount)}<br>${esc(i.date)}</td><td>${esc(i.summary)}${i.check ? `<br><i>Check: ${esc(i.check)}</i>` : ''}</td></tr>`;\n\nlet html;\nif (!items.length) {\n  html = `<h2>Anomaly check ${d.today}: all clear</h2><p>No unusual documents found. ${d.scanned.checked} recent documents were checked against ${d.scanned.history} older ones.</p>`;\n} else {\n  html = `<h2>Anomaly check ${d.today}</h2><p><b>${count('high')} high, ${count('medium')} medium, ${count('low')} low.</b> ${d.scanned.checked} recent documents were checked against ${d.scanned.history} older ones.</p>\n<table cellpadding=\"5\" border=\"1\" style=\"border-collapse:collapse\"><tr><th>Priority</th><th>Why flagged</th><th>Document</th><th>Party</th><th>Amount</th><th>What it means</th></tr>${items.map(row).join('')}</table>\n<p>${d.total > items.length ? `Showing the first ${items.length} of ${d.total}. ` : ''}A flag means <i>unusual</i>, not <i>wrong</i>. Most are normal, so check the document first.</p>`;\n}\nhtml += `<p style=\"color:#666;font-size:12px\">Rules: possible duplicates, unusual amounts, round amounts, weekend dates, large credit notes, backdated invoices. Each flag is reported once.<br>${esc(COMPANY)}</p>`;\n\nreturn [{ json: {\n  to: OWNER_EMAIL,\n  subject: items.length ? `Anomaly check ${d.today}: ${count('high')} high, ${count('medium')} medium, ${count('low')} low` : `Anomaly check ${d.today}: all clear`,\n  html,\n  flagKeys: d.flags.map((f) => `${f.rule}|${f.type}|${f.docno}`),\n} }];\n"
+      },
+      "name": "Build email",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2460,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "sendTo": "={{ $json.to }}",
+        "subject": "={{ $json.subject }}",
+        "emailType": "html",
+        "message": "={{ $json.html }}",
+        "options": {
+          "appendAttribution": false
+        }
+      },
+      "name": "Send Gmail",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        2680,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Runs only after the email was sent. Remembers the flags so tomorrow's email does not repeat them.\n// n8n keeps this memory only for activated (production) runs, not for manual test runs.\nconst store = $getWorkflowStaticData('global');\nstore.seen = store.seen || {};\nconst now = Date.now();\nfor (const key of $('Build email').first().json.flagKeys) store.seen[key] = now;\nconst MONTH = 30 * 86400000;\nfor (const [key, at] of Object.entries(store.seen)) if (now - at > MONTH) delete store.seen[key];\nreturn [{ json: { remembered: Object.keys(store.seen).length } }];\n"
+      },
+      "name": "Remember flags",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2900,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## Anomaly and fraud alert\n\nEvery morning at 7am this scans recent SQL Accounting documents for anything unusual and emails the owner. **It only reads data, and a flag means \"unusual\", not \"fraud\".**\n\n**How it works**\n1. `List ...` nodes pull the last 180 days of sales invoices, purchase invoices, customer payments, supplier payments and credit notes, plus customer and supplier names.\n2. `Detect anomalies` (plain code, not AI) applies 7 rules to documents dated in the last 3 days: possible duplicate, unusual amount for that party, round amount, weekend date, large credit note, just under approval limit, backdated or edited invoice.\n3. If anything is flagged, `AI explain flags` (Claude) writes a plain-English reason and a concrete check for each one. The AI only sees the flag details, never the full books, and cannot add or remove flags.\n4. `Build email` ranks them High / Medium / Low and `Send Gmail` sends. No flags = a short \"all clear\" email.\n5. `Remember flags` stops the same flag being reported again tomorrow.\n\n**Tune it**\nAll thresholds are constants at the top of `Detect anomalies` (duplicate window, unusual-amount multiple, credit note limit, approval limit, weekend days).\n\n**Before you run**\n- Set `OWNER_EMAIL` and `COMPANY` in `Build email`\n- Attach SQL Accounting, Anthropic and Gmail credentials\n- Test on a copy of real data. Memory of reported flags only works when the workflow is activated",
+        "height": 760,
+        "width": 640,
+        "color": 4
+      },
+      "name": "Sticky Note - How this works",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -60,
+        -900
+      ]
+    }
+  ],
+  "connections": {
+    "Every day 7am": {
+      "main": [
+        [
+          {
+            "node": "List sales invoices",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "List sales invoices": {
+      "main": [
+        [
+          {
+            "node": "List purchase invoices",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "List purchase invoices": {
+      "main": [
+        [
+          {
+            "node": "List customer payments",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "List customer payments": {
+      "main": [
+        [
+          {
+            "node": "List supplier payments",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "List supplier payments": {
+      "main": [
+        [
+          {
+            "node": "List credit notes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "List credit notes": {
+      "main": [
+        [
+          {
+            "node": "List customers",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "List customers": {
+      "main": [
+        [
+          {
+            "node": "List suppliers",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "List suppliers": {
+      "main": [
+        [
+          {
+            "node": "Detect anomalies",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Detect anomalies": {
+      "main": [
+        [
+          {
+            "node": "Anything flagged?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Anything flagged?": {
+      "main": [
+        [
+          {
+            "node": "AI explain flags",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AI explain flags": {
+      "main": [
+        [
+          {
+            "node": "Build email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Anthropic Chat Model": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "AI explain flags",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build email": {
+      "main": [
+        [
+          {
+            "node": "Send Gmail",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Gmail": {
+      "main": [
+        [
+          {
+            "node": "Remember flags",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}

@@ -1,0 +1,115 @@
+{
+  "name": "SQL Accounting - Low stock alert to WhatsApp",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "days",
+              "triggerAtHour": 8
+            }
+          ]
+        }
+      },
+      "name": "Every day 8am",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "stockreorderadvice",
+        "operation": "stockreorderadvice.get",
+        "returnAll": true
+      },
+      "name": "Get stock reorder advice",
+      "type": "n8n-nodes-sqlaccounting.sqlAccounting",
+      "typeVersion": 1,
+      "position": [
+        220,
+        0
+      ],
+      "credentials": {
+        "sqlAccountingApi": {
+          "id": "",
+          "name": "SQL Accounting API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Turns the Stock Reorder Advice report into one WhatsApp message.\nconst MAX_ITEMS = 25; // WhatsApp text limit is 4096 characters\nconst CODE_FIELDS = ['code', 'itemcode', 'stockcode'];\nconst NAME_FIELDS = ['description', 'itemname', 'name'];\nconst QTY_FIELDS = ['balqty', 'balance', 'qty', 'quantity', 'onhand'];\nconst REORDER_FIELDS = ['reorderlevel', 'reorderqty', 'minqty', 'suggestqty'];\n\nconst pick = (row, fields) => {\n  const f = fields.find((k) => row[k] !== undefined && row[k] !== null && row[k] !== '');\n  return f ? row[f] : '';\n};\n\nconst rows = $input.all().map((i) => i.json);\nif (rows.length === 0) return [];\n\nconst lines = rows.slice(0, MAX_ITEMS).map((r) => {\n  const code = pick(r, CODE_FIELDS);\n  const name = pick(r, NAME_FIELDS);\n  const qty = pick(r, QTY_FIELDS);\n  const reorder = pick(r, REORDER_FIELDS);\n  const stock = qty !== '' ? ` - ${qty} left` : '';\n  const need = reorder !== '' ? ` (reorder ${reorder})` : '';\n  return `- ${code} ${name}${stock}${need}`.replace(/\\s+/g, ' ').trim();\n});\n\nconst more = rows.length > MAX_ITEMS ? `\\n...and ${rows.length - MAX_ITEMS} more` : '';\nconst date = new Date().toISOString().slice(0, 10);\nconst text = `*Low stock alert ${date}*\\n${rows.length} item(s) need reordering:\\n\\n${lines.join('\\n')}${more}`;\n\nreturn [{ json: { text, count: rows.length } }];\n"
+      },
+      "name": "Build WhatsApp message",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        440,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "send",
+        "phoneNumberId": "YOUR_PHONE_NUMBER_ID",
+        "recipientPhoneNumber": "60123456789",
+        "textBody": "={{ $json.text }}"
+      },
+      "name": "Send WhatsApp",
+      "type": "n8n-nodes-base.whatsApp",
+      "typeVersion": 1.1,
+      "position": [
+        660,
+        0
+      ],
+      "credentials": {
+        "whatsAppApi": {
+          "id": "",
+          "name": "WhatsApp account"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Every day 8am": {
+      "main": [
+        [
+          {
+            "node": "Get stock reorder advice",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get stock reorder advice": {
+      "main": [
+        [
+          {
+            "node": "Build WhatsApp message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build WhatsApp message": {
+      "main": [
+        [
+          {
+            "node": "Send WhatsApp",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}

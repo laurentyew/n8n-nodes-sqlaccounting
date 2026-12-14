@@ -1,0 +1,337 @@
+{
+  "name": "SQL Accounting - Bank reconciliation demo (Drive PDF + AI + Sheets)",
+  "nodes": [
+    {
+      "parameters": {
+        "pollTimes": {
+          "item": [
+            {
+              "mode": "everyMinute"
+            }
+          ]
+        },
+        "triggerOn": "specificFolder",
+        "folderToWatch": {
+          "__rl": true,
+          "value": "",
+          "mode": "id"
+        },
+        "event": "fileCreated",
+        "options": {}
+      },
+      "name": "New file in Drive folder",
+      "type": "n8n-nodes-base.googleDriveTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "download",
+        "fileId": {
+          "__rl": true,
+          "value": "={{ $json.id }}",
+          "mode": "id"
+        },
+        "options": {}
+      },
+      "name": "Download statement",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [
+        220,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "pdf",
+        "options": {}
+      },
+      "name": "PDF to text",
+      "type": "n8n-nodes-base.extractFromFile",
+      "typeVersion": 1,
+      "position": [
+        440,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "text": "={{ $json.text }}",
+        "schemaType": "manual",
+        "inputSchema": "{\"type\": \"object\", \"properties\": {\"transactions\": {\"type\": \"array\", \"items\": {\"type\": \"object\", \"properties\": {\"date\": {\"type\": \"string\", \"description\": \"Transaction date as YYYY-MM-DD\"}, \"description\": {\"type\": \"string\"}, \"debit\": {\"type\": \"number\", \"description\": \"Money OUT of the account, 0 if none\"}, \"credit\": {\"type\": \"number\", \"description\": \"Money IN to the account, 0 if none\"}}, \"required\": [\"date\", \"description\", \"debit\", \"credit\"]}}}, \"required\": [\"transactions\"]}",
+        "options": {
+          "systemPromptTemplate": "Extract every transaction line from this Malaysian bank statement. Dates must be YYYY-MM-DD. Money out of the account is debit, money in is credit. Text extraction drops empty cells, so decide debit vs credit by the running balance: balance went up = credit, down = debit. Do not output opening/closing balance rows or the balance column. Copy amounts exactly."
+        }
+      },
+      "name": "AI read statement",
+      "type": "@n8n/n8n-nodes-langchain.informationExtractor",
+      "typeVersion": 1.2,
+      "position": [
+        660,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "model": {
+          "__rl": true,
+          "mode": "id",
+          "value": "claude-sonnet-5-5"
+        },
+        "options": {}
+      },
+      "name": "Anthropic Chat Model",
+      "type": "@n8n/n8n-nodes-langchain.lmChatAnthropic",
+      "typeVersion": 1.3,
+      "position": [
+        660,
+        220
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// AI-extracted transactions -> one item { rows, from, to }\nconst num = (v) => parseFloat(String(v ?? '').replace(/[^0-9.\\-]/g, '')) || 0;\n\nconst tx = $input.first().json.output?.transactions ?? [];\nconst rows = tx\n  .map((t, i) => ({\n    id: i + 1,\n    date: String(t.date ?? '').slice(0, 10),\n    description: String(t.description ?? '').trim(),\n    debit: num(t.debit),\n    credit: num(t.credit),\n  }))\n  .filter((r) => /^\\d{4}-\\d{2}-\\d{2}$/.test(r.date) && (r.debit > 0 || r.credit > 0));\n\nif (!rows.length) throw new Error('AI found no transactions in the statement.');\n\nconst dates = rows.map((r) => r.date).sort();\nconst pad = (iso, d) => { const t = new Date(iso); t.setDate(t.getDate() + d); return t.toISOString().slice(0, 10); };\nreturn [{ json: { rows, from: pad(dates[0], -5), to: pad(dates[dates.length - 1], 5) } }];\n"
+      },
+      "name": "Parse statement",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        980,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "customerpayment",
+        "operation": "customerpayment.list",
+        "returnAll": true,
+        "customerpayment__filters": {
+          "filter": [
+            {
+              "field": "docdate",
+              "value": "={{ $('Parse statement').first().json.from + '~' + $('Parse statement').first().json.to }}"
+            }
+          ]
+        }
+      },
+      "name": "Customer payments",
+      "type": "n8n-nodes-sqlaccounting.sqlAccounting",
+      "typeVersion": 1,
+      "position": [
+        1200,
+        -100
+      ],
+      "credentials": {
+        "sqlAccountingApi": {
+          "id": "",
+          "name": "SQL Accounting API"
+        }
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "resource": "supplierpayment",
+        "operation": "supplierpayment.list",
+        "returnAll": true,
+        "supplierpayment__filters": {
+          "filter": [
+            {
+              "field": "docdate",
+              "value": "={{ $('Parse statement').first().json.from + '~' + $('Parse statement').first().json.to }}"
+            }
+          ]
+        }
+      },
+      "name": "Supplier payments",
+      "type": "n8n-nodes-sqlaccounting.sqlAccounting",
+      "typeVersion": 1,
+      "position": [
+        1200,
+        100
+      ],
+      "credentials": {
+        "sqlAccountingApi": {
+          "id": "",
+          "name": "SQL Accounting API"
+        }
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {},
+      "name": "Wait for both",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [
+        1420,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Match bank lines to SQL Accounting payments: same amount, date within +/- 3 days.\n// Output: one item per line, ready for Google Sheets.\nconst WINDOW_DAYS = 3;\nconst bank = $('Parse statement').first().json.rows;\nconst run = `${$('New file in Drive folder').first().json.name} @ ${new Date().toISOString().slice(0, 16)}`;\nconst day = (iso) => Date.parse(iso) / 86400000;\nconst cents = (n) => Math.round(Number(n) * 100);\nconst money = (c) => (c / 100).toFixed(2);\n\nconst book = (nodeName, direction) =>\n  $(nodeName).all()\n    .map(({ json: p }) => p)\n    .filter((p) => p.docno && p.cancelled !== true && p.cancelled !== 'T')\n    .map((p) => ({\n      direction,\n      docno: p.docno,\n      date: String(p.docdate).slice(0, 10),\n      party: p.companyname || p.code || '',\n      amount: cents(p.docamt ?? p.local_docamt ?? 0),\n    }));\n\nconst bookIn = book('Customer payments', 'IN');\nconst bookOut = book('Supplier payments', 'OUT');\n\nconst line = (status, b, p) => ({\n  Run: run,\n  Status: status,\n  'Bank Date': b?.date ?? '',\n  'Bank Description': b?.description ?? '',\n  'Bank In': b?.credit ? b.credit.toFixed(2) : '',\n  'Bank Out': b?.debit ? b.debit.toFixed(2) : '',\n  'SQL Doc': p?.docno ?? '',\n  'SQL Party': p?.party ?? '',\n  'SQL Date': p?.date ?? '',\n  'SQL Amount': p ? money(p.amount) : '',\n});\n\nconst out = [];\nfor (const b of bank) {\n  const isIn = b.credit > 0;\n  const amt = cents(isIn ? b.credit : b.debit);\n  const pool = isIn ? bookIn : bookOut;\n  let best = -1;\n  let bestGap = Infinity;\n  pool.forEach((p, i) => {\n    if (p.used || p.amount !== amt) return;\n    const gap = Math.abs(day(p.date) - day(b.date));\n    if (gap <= WINDOW_DAYS && gap < bestGap) { best = i; bestGap = gap; }\n  });\n  if (best === -1) { out.push(line('IN BANK, NOT IN BOOKS', b, null)); continue; }\n  pool[best].used = true;\n  out.push(line('MATCHED', b, pool[best]));\n}\nfor (const p of [...bookIn, ...bookOut]) {\n  if (!p.used) out.push(line('IN BOOKS, NOT IN BANK', null, p));\n}\nreturn out.map((json) => ({ json }));\n"
+      },
+      "name": "Match bank vs books",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1640,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Reconciliation",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [],
+          "schema": []
+        },
+        "options": {}
+      },
+      "name": "Write to Google Sheet",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1860,
+        0
+      ]
+    }
+  ],
+  "connections": {
+    "New file in Drive folder": {
+      "main": [
+        [
+          {
+            "node": "Download statement",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Download statement": {
+      "main": [
+        [
+          {
+            "node": "PDF to text",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "PDF to text": {
+      "main": [
+        [
+          {
+            "node": "AI read statement",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Anthropic Chat Model": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "AI read statement",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AI read statement": {
+      "main": [
+        [
+          {
+            "node": "Parse statement",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse statement": {
+      "main": [
+        [
+          {
+            "node": "Customer payments",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Supplier payments",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Customer payments": {
+      "main": [
+        [
+          {
+            "node": "Wait for both",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Supplier payments": {
+      "main": [
+        [
+          {
+            "node": "Wait for both",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Wait for both": {
+      "main": [
+        [
+          {
+            "node": "Match bank vs books",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Match bank vs books": {
+      "main": [
+        [
+          {
+            "node": "Write to Google Sheet",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}

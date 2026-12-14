@@ -1,0 +1,377 @@
+{
+  "name": "SQL Accounting - Low stock to draft purchase order",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "weeks",
+              "triggerAtDay": [
+                1
+              ],
+              "triggerAtHour": 8
+            }
+          ]
+        }
+      },
+      "name": "Every Monday 8am",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "stockitem",
+        "operation": "stockitem.list",
+        "returnAll": true
+      },
+      "name": "List stock items",
+      "type": "n8n-nodes-sqlaccounting.sqlAccounting",
+      "typeVersion": 1,
+      "position": [
+        220,
+        0
+      ],
+      "credentials": {
+        "sqlAccountingApi": {
+          "id": "",
+          "name": "SQL Accounting API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Items that need reordering. The item's own Reorder Level wins; Min Qty is the fallback when none is set.\nconst num = (v) => parseFloat(v) || 0;\n\nconst items = $input.all()\n  .map(({ json: s }) => s)\n  .filter((s) => s.isactive !== false && s.stockcontrol !== false)\n  .map((s) => {\n    const balance = num(s.balsqty);\n    const hasReorderLevel = num(s.reorderlevel) > 0;\n    const level = hasReorderLevel ? num(s.reorderlevel) : num(s.minqty);\n    // Reorder Level means \"order when stock falls to this\"; Min Qty means \"never go below this\".\n    const isLow = level > 0 && (hasReorderLevel ? balance <= level : balance < level);\n    // Reorder Qty above 1 is a real setting (SQL Accounting defaults it to 1); otherwise top up to Max Qty.\n    const max = num(s.maxqty);\n    const orderQty = Math.ceil(num(s.reorderqty) > 1 ? num(s.reorderqty) : max > balance ? max - balance : num(s.reorderqty));\n    return { code: s.code, description: s.description, balance, level, orderQty, isLow };\n  })\n  .filter((s) => s.isLow && s.orderQty > 0)\n  .map(({ isLow, ...item }) => item);\n\nif (items.length === 0) return [];\nreturn [{ json: { items } }];\n"
+      },
+      "name": "Find low stock",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        440,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "purchaseorder",
+        "operation": "purchaseorder.list",
+        "returnAll": true
+      },
+      "name": "List purchase orders",
+      "type": "n8n-nodes-sqlaccounting.sqlAccounting",
+      "typeVersion": 1,
+      "position": [
+        660,
+        0
+      ],
+      "credentials": {
+        "sqlAccountingApi": {
+          "id": "",
+          "name": "SQL Accounting API"
+        }
+      },
+      "executeOnce": true,
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "resource": "purchaseinvoice",
+        "operation": "purchaseinvoice.list",
+        "returnAll": true
+      },
+      "name": "List purchase invoices",
+      "type": "n8n-nodes-sqlaccounting.sqlAccounting",
+      "typeVersion": 1,
+      "position": [
+        880,
+        0
+      ],
+      "credentials": {
+        "sqlAccountingApi": {
+          "id": "",
+          "name": "SQL Accounting API"
+        }
+      },
+      "executeOnce": true
+    },
+    {
+      "parameters": {
+        "jsCode": "// The newest purchase invoices are used to learn each item's usual supplier, price and unit.\nconst MAX_INVOICES = 20;\nconst invoices = $input.all()\n  .map(({ json: p }) => p)\n  .filter((p) => p.cancelled !== true && p.cancelled !== 'T' && p.dockey)\n  .sort((a, b) => String(b.docdate).localeCompare(String(a.docdate)) || b.dockey - a.dockey)\n  .slice(0, MAX_INVOICES);\n\nreturn invoices.map((p) => ({ json: { dockey: p.dockey } }));\n"
+      },
+      "name": "Latest invoices",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1100,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "purchaseinvoice",
+        "operation": "purchaseinvoice.get",
+        "pathParamDockey": "={{ $json.dockey }}"
+      },
+      "name": "Get purchase invoice",
+      "type": "n8n-nodes-sqlaccounting.sqlAccounting",
+      "typeVersion": 1,
+      "position": [
+        1320,
+        0
+      ],
+      "credentials": {
+        "sqlAccountingApi": {
+          "id": "",
+          "name": "SQL Accounting API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// One PO plan per supplier. Supplier, unit price and UOM come from the item's most recent purchase.\nconst DUPLICATE_WINDOW_DAYS = 7; // skip a supplier that already got a PO this recently\nconst num = (v) => parseFloat(v) || 0;\nconst round2 = (n) => Math.round(n * 100) / 100;\nconst low = $('Find low stock').first().json.items;\n\n// Newest invoice first, so the first time an item appears is its latest purchase.\nconst invoices = $input.all()\n  .map(({ json: p }) => p)\n  .filter((p) => p.code && Array.isArray(p.sdsdocdetail))\n  .sort((a, b) => String(b.docdate).localeCompare(String(a.docdate)) || b.dockey - a.dockey);\n\nconst lastBuy = {};\nfor (const inv of invoices) {\n  for (const line of inv.sdsdocdetail) {\n    if (line.itemcode && !lastBuy[line.itemcode]) {\n      lastBuy[line.itemcode] = {\n        supplier: inv.code,\n        supplierName: inv.companyname,\n        unitprice: num(line.unitprice),\n        uom: line.uom || 'UNIT',\n      };\n    }\n  }\n}\n\nconst cutoff = Date.now() - DUPLICATE_WINDOW_DAYS * 86400000;\nconst recentPoSuppliers = new Set(\n  $('List purchase orders').all()\n    .map(({ json: p }) => p)\n    .filter((p) => p.docno && p.cancelled !== true && p.cancelled !== 'T' && Date.parse(p.docdate) >= cutoff)\n    .map((p) => p.code),\n);\n\nconst bySupplier = {};\nconst unassigned = [];\nconst alreadyOrdered = [];\nfor (const item of low) {\n  const buy = lastBuy[item.code];\n  if (!buy) { unassigned.push(item); continue; }\n  if (recentPoSuppliers.has(buy.supplier)) { alreadyOrdered.push({ ...item, supplier: buy.supplier }); continue; }\n  bySupplier[buy.supplier] ??= { supplier: buy.supplier, supplierName: buy.supplierName, lines: [], total: 0 };\n  const group = bySupplier[buy.supplier];\n  group.lines.push({\n    itemcode: item.code,\n    description: item.description,\n    qty: String(item.orderQty),\n    uom: buy.uom,\n    unitprice: String(buy.unitprice),\n  });\n  group.total = round2(group.total + item.orderQty * buy.unitprice);\n}\n\nconst groups = Object.values(bySupplier);\n// Always return something so the owner summary still tells them about unassigned / already-ordered items.\nif (groups.length === 0) return [{ json: { noPO: true, unassigned, alreadyOrdered } }];\nreturn groups.map((g) => ({ json: { ...g, unassigned, alreadyOrdered } }));\n"
+      },
+      "name": "Plan POs",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1540,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "has-lines",
+              "leftValue": "={{ $json.noPO }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "notEquals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "name": "Has a PO to create?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1760,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "purchaseorder",
+        "operation": "purchaseorder.create",
+        "purchaseorder__useRaw": true,
+        "purchaseorder__rawBody": "={{ JSON.stringify({ code: $json.supplier, docdate: $today.toISODate(), description: 'Auto reorder - low stock', sdsdocdetail: $json.lines }) }}"
+      },
+      "name": "Create purchase order",
+      "type": "n8n-nodes-sqlaccounting.sqlAccounting",
+      "typeVersion": 1,
+      "position": [
+        1980,
+        -100
+      ],
+      "credentials": {
+        "sqlAccountingApi": {
+          "id": "",
+          "name": "SQL Accounting API"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Runs once. Tells the owner which POs were created and which items still need a human.\nconst OWNER_EMAIL = ''; // required: who reviews the POs\nconst COMPANY = ''; // required: your company name\n\nif (!OWNER_EMAIL || !COMPANY) throw new Error('Set OWNER_EMAIL and COMPANY at the top of \"Owner summary\".');\n\nconst esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\nconst money = (n) => 'RM ' + Number(n).toLocaleString('en-MY', { minimumFractionDigits: 2, maximumFractionDigits: 2 });\nconst table = (head, rows) =>\n  `<table cellpadding=\"4\" border=\"1\" style=\"border-collapse:collapse\"><tr>${head.map((h) => `<th>${h}</th>`).join('')}</tr>${rows.map((r) => `<tr>${r.map((v) => `<td>${v}</td>`).join('')}</tr>`).join('')}</table>`;\n\nconst plans = $('Plan POs').all().map((i) => i.json);\nconst created = $input.all().map((i) => i.json);\nconst first = plans[0];\nconst poPlans = first.noPO ? [] : plans;\n\nlet html = `<p>Low-stock check ${new Date().toISOString().slice(0, 10)}.</p>`;\n\nif (poPlans.length) {\n  const rows = poPlans.map((p, i) => {\n    const made = created[i] || {};\n    const docno = made.docno || (made.error ? 'FAILED' : 'unknown');\n    return [esc(docno), esc(p.supplierName || p.supplier), p.lines.map((l) => `${esc(l.itemcode)} x${l.qty}`).join('<br>'), money(p.total)];\n  });\n  html += `<p><b>${poPlans.length} purchase order(s) created in SQL Accounting. Review, edit or cancel before sending to the supplier:</b></p>` +\n    table(['PO', 'Supplier', 'Items', 'Total'], rows);\n}\nif (first.unassigned.length) {\n  html += `<p><b>No purchase history, choose a supplier yourself (${first.unassigned.length}):</b></p>` +\n    table(['Item', 'Description', 'On hand', 'Suggested qty'],\n      first.unassigned.map((s) => [esc(s.code), esc(s.description), s.balance, s.orderQty]));\n}\nif (first.alreadyOrdered.length) {\n  html += `<p><b>Skipped, that supplier already has a recent PO (${first.alreadyOrdered.length}):</b></p>` +\n    table(['Item', 'Supplier', 'On hand'], first.alreadyOrdered.map((s) => [esc(s.code), esc(s.supplier), s.balance]));\n}\n\nconst made = poPlans.length;\nreturn [{ json: {\n  to: OWNER_EMAIL,\n  subject: `Reorder: ${made} PO(s) created, ${first.unassigned.length} item(s) need a supplier`,\n  html: html + `<p>${esc(COMPANY)} reorder automation</p>`,\n} }];\n"
+      },
+      "name": "Owner summary",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2200,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "sendTo": "={{ $json.to }}",
+        "subject": "={{ $json.subject }}",
+        "emailType": "html",
+        "message": "={{ $json.html }}",
+        "options": {
+          "appendAttribution": false
+        }
+      },
+      "name": "Send Gmail",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        2420,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## Low stock \u2192 purchase order\n\nEvery Monday 8am this checks stock and creates purchase orders for you to review. **It never emails suppliers.**\n\n**1. Find what is low**\n`List stock items` \u2192 `Find low stock`: an item is low when on-hand is at or below its **Reorder Level**. No Reorder Level set? Then below **Min Qty**. Order qty is the item's **Reorder Qty**, or tops stock up to **Max Qty** if Reorder Qty is not set. Nothing low = the run stops.\n\n**2. Skip suppliers already ordered**\n`List purchase orders`: a supplier with a PO in the last 7 days is skipped (no duplicate POs).\n\n**3. Learn supplier and price**\n`List purchase invoices` \u2192 `Latest invoices` \u2192 `Get purchase invoice`: reads the 20 newest purchase invoices. An item's supplier, unit price and UOM come from its latest purchase.\n\n**4. Plan and create**\n`Plan POs` groups low items by supplier. `Create purchase order` makes one PO per supplier in SQL Accounting.\n\n**5. Tell the owner**\n`Owner summary` + `Send Gmail`: POs created, items with no purchase history (pick a supplier yourself), and suppliers skipped.\n\n**Before you run**\n- Set `OWNER_EMAIL` and `COMPANY` in `Owner summary`\n- Attach SQL Accounting and Gmail credentials\n- First run: disable `Send Gmail`, then check the PO in SQL Accounting",
+        "height": 680,
+        "width": 620,
+        "color": 4
+      },
+      "name": "Sticky Note - How this works",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -60,
+        -800
+      ]
+    }
+  ],
+  "connections": {
+    "Every Monday 8am": {
+      "main": [
+        [
+          {
+            "node": "List stock items",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "List stock items": {
+      "main": [
+        [
+          {
+            "node": "Find low stock",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find low stock": {
+      "main": [
+        [
+          {
+            "node": "List purchase orders",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "List purchase orders": {
+      "main": [
+        [
+          {
+            "node": "List purchase invoices",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "List purchase invoices": {
+      "main": [
+        [
+          {
+            "node": "Latest invoices",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Latest invoices": {
+      "main": [
+        [
+          {
+            "node": "Get purchase invoice",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get purchase invoice": {
+      "main": [
+        [
+          {
+            "node": "Plan POs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Plan POs": {
+      "main": [
+        [
+          {
+            "node": "Has a PO to create?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Has a PO to create?": {
+      "main": [
+        [
+          {
+            "node": "Create purchase order",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Owner summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create purchase order": {
+      "main": [
+        [
+          {
+            "node": "Owner summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Owner summary": {
+      "main": [
+        [
+          {
+            "node": "Send Gmail",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}

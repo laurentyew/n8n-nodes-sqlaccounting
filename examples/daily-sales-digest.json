@@ -1,0 +1,252 @@
+{
+  "name": "SQL Accounting - Daily sales digest by Gmail",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "days",
+              "triggerAtHour": 8
+            }
+          ]
+        }
+      },
+      "name": "Every day 8am",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "customerinvoice",
+        "operation": "customerinvoice.list",
+        "returnAll": true,
+        "customerinvoice__filters": {
+          "filter": [
+            {
+              "field": "docdate",
+              "value": "={{ $today.minus({days:40}).toISODate() + '~' + $today.toISODate() }}"
+            }
+          ]
+        }
+      },
+      "name": "List invoices",
+      "type": "n8n-nodes-sqlaccounting.sqlAccounting",
+      "typeVersion": 1,
+      "position": [
+        220,
+        0
+      ],
+      "credentials": {
+        "sqlAccountingApi": {
+          "id": "",
+          "name": "SQL Accounting API"
+        }
+      },
+      "executeOnce": true,
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "resource": "cashsales",
+        "operation": "cashsales.list",
+        "returnAll": true,
+        "cashsales__filters": {
+          "filter": [
+            {
+              "field": "docdate",
+              "value": "={{ $today.minus({days:40}).toISODate() + '~' + $today.toISODate() }}"
+            }
+          ]
+        }
+      },
+      "name": "List cash sales",
+      "type": "n8n-nodes-sqlaccounting.sqlAccounting",
+      "typeVersion": 1,
+      "position": [
+        440,
+        0
+      ],
+      "credentials": {
+        "sqlAccountingApi": {
+          "id": "",
+          "name": "SQL Accounting API"
+        }
+      },
+      "executeOnce": true,
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "resource": "salescreditnote",
+        "operation": "salescreditnote.list",
+        "returnAll": true,
+        "salescreditnote__filters": {
+          "filter": [
+            {
+              "field": "docdate",
+              "value": "={{ $today.minus({days:40}).toISODate() + '~' + $today.toISODate() }}"
+            }
+          ]
+        }
+      },
+      "name": "List credit notes",
+      "type": "n8n-nodes-sqlaccounting.sqlAccounting",
+      "typeVersion": 1,
+      "position": [
+        660,
+        0
+      ],
+      "credentials": {
+        "sqlAccountingApi": {
+          "id": "",
+          "name": "SQL Accounting API"
+        }
+      },
+      "executeOnce": true,
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "resource": "customer",
+        "operation": "customer.list",
+        "returnAll": true
+      },
+      "name": "List customers",
+      "type": "n8n-nodes-sqlaccounting.sqlAccounting",
+      "typeVersion": 1,
+      "position": [
+        880,
+        0
+      ],
+      "credentials": {
+        "sqlAccountingApi": {
+          "id": "",
+          "name": "SQL Accounting API"
+        }
+      },
+      "executeOnce": true,
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "jsCode": "// Builds yesterday's sales digest as an HTML email.\nconst OWNER_EMAIL = ''; // required: who receives the daily digest\nconst COMPANY = ''; // required: your company name, shown in the footer\nconst TZ_OFFSET_HOURS = 8; // Malaysia is UTC+8; keeps \"yesterday\" correct when the server runs in UTC\nconst TOP_N = 5;\n\nif (!OWNER_EMAIL || !COMPANY) throw new Error('Set OWNER_EMAIL and COMPANY at the top of \"Build digest\".');\n\nconst num = (v) => parseFloat(v) || 0;\nconst round2 = (n) => Math.round(n * 100) / 100;\nconst esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\nconst money = (n) => (n < 0 ? '-' : '') + 'RM ' + Math.abs(n).toLocaleString('en-MY', { minimumFractionDigits: 2, maximumFractionDigits: 2 });\nconst day = (d) => String(d.docdate).slice(0, 10);\nconst live = (d) => d.docno && d.cancelled !== true && d.cancelled !== 'T';\nconst rows = (name) => $(name).all().map((i) => i.json).filter(live);\n\nconst shift = (iso, days) => { const t = new Date(iso + 'T00:00:00Z'); t.setUTCDate(t.getUTCDate() + days); return t.toISOString().slice(0, 10); };\nconst label = (iso) => new Date(iso + 'T00:00:00Z').toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' });\nconst today = new Date(Date.now() + TZ_OFFSET_HOURS * 3600000).toISOString().slice(0, 10);\nconst yesterday = shift(today, -1);\nconst sameDayLastWeek = shift(yesterday, -7);\nconst monthStart = yesterday.slice(0, 8) + '01';\n\n// One list of signed sales documents: invoices and cash sales add, credit notes subtract.\nconst docs = [\n  ...rows('List invoices').map((d) => ({ ...d, sign: 1, count: 1 })),\n  ...rows('List cash sales').map((d) => ({ ...d, sign: 1, count: 1 })),\n  ...rows('List credit notes').map((d) => ({ ...d, sign: -1, count: 0 })),\n];\nconst sum = (list) => round2(list.reduce((s, d) => s + d.sign * num(d.docamt), 0));\nconst dayDocs = (iso) => docs.filter((d) => day(d) === iso);\n\nconst y = dayDocs(yesterday);\nconst yTotal = sum(y);\nconst yCount = y.reduce((s, d) => s + d.count, 0);\nconst lastWeekTotal = sum(dayDocs(sameDayLastWeek));\nconst mtd = sum(docs.filter((d) => day(d) >= monthStart && day(d) <= yesterday));\n\nconst group = (key, none) => {\n  const g = {};\n  for (const d of y) {\n    const k = !d[key] || d[key] === '----' ? none : d[key];\n    g[k] ??= { total: 0, count: 0 };\n    g[k].total += d.sign * num(d.docamt);\n    g[k].count += d.count;\n  }\n  return Object.entries(g).map(([name, v]) => ({ name, total: round2(v.total), count: v.count })).sort((a, b) => b.total - a.total);\n};\nconst byAgent = group('agent', '(no agent)');\nconst byArea = group('area', '(no area)');\n\nconst nameOf = Object.fromEntries($('List customers').all().map((i) => i.json).filter((c) => c.code).map((c) => [c.code, c.companyname]));\nconst byCustomer = {};\nfor (const d of y) if (d.code) byCustomer[d.code] = (byCustomer[d.code] || 0) + d.sign * num(d.docamt);\nconst topCustomers = Object.entries(byCustomer)\n  .map(([code, total]) => ({ name: nameOf[code] || code, total: round2(total) }))\n  .sort((a, b) => b.total - a.total).slice(0, 3);\n\nconst change = lastWeekTotal\n  ? (() => { const p = Math.round(((yTotal - lastWeekTotal) / Math.abs(lastWeekTotal)) * 100); return `<span style=\"color:${p >= 0 ? '#16a34a' : '#dc2626'}\">${p >= 0 ? '\u25b2' : '\u25bc'} ${Math.abs(p)}%</span> vs ${label(sameDayLastWeek)} (${money(lastWeekTotal)})`; })()\n  : `no sales on ${label(sameDayLastWeek)} to compare`;\nconst monthName = new Date(monthStart + 'T00:00:00Z').toLocaleDateString('en-GB', { month: 'long', timeZone: 'UTC' });\nconst table = (head, body, align = []) =>\n  `<table cellpadding=\"5\" border=\"1\" style=\"border-collapse:collapse\"><tr>${head.map((h, i) => `<th align=\"${align[i] || 'left'}\">${h}</th>`).join('')}</tr>${body.map((r) => `<tr>${r.map((v, i) => `<td align=\"${align[i] || 'left'}\">${v}</td>`).join('')}</tr>`).join('')}</table>`;\nconst breakdown = (title, list) =>\n  table([title, 'Sales', 'Docs'], list.slice(0, TOP_N).map((x) => [esc(x.name), money(x.total), x.count]), ['left', 'right', 'right']);\n\nlet html = `<h2>Daily sales: ${label(yesterday)}</h2>`;\nif (!y.length) {\n  html += `<p>No sales recorded yesterday.</p>`;\n} else {\n  html += `<p><b>Sales: ${money(yTotal)}</b> from ${yCount} document(s)<br>${change}</p>`;\n  html += `<h3>By agent</h3>${breakdown('Agent', byAgent)}<h3>By area</h3>${breakdown('Area', byArea)}`;\n  if (topCustomers.length) {\n    html += `<h3>Top customers</h3>${table(['Customer', 'Sales'], topCustomers.map((c) => [esc(c.name), money(c.total)]), ['left', 'right'])}`;\n  }\n}\nhtml += `<p><b>Month to date (${monthName}): ${money(mtd)}</b></p>`;\nhtml += `<p style=\"color:#666;font-size:12px\">Sales = invoices + cash sales \u2212 credit notes.<br>${esc(COMPANY)}</p>`;\n\nreturn [{ json: {\n  to: OWNER_EMAIL,\n  subject: `Daily sales ${label(yesterday)}: ${y.length ? money(yTotal) : 'no sales'}, month to date ${money(mtd)}`,\n  html,\n} }];\n"
+      },
+      "name": "Build digest",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1100,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "sendTo": "={{ $json.to }}",
+        "subject": "={{ $json.subject }}",
+        "emailType": "html",
+        "message": "={{ $json.html }}",
+        "options": {
+          "appendAttribution": false
+        }
+      },
+      "name": "Send Gmail",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        1320,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## Daily sales digest\n\nEvery morning 8am an email with yesterday's sales, straight from SQL Accounting.\n\n**What you get**\n- Yesterday's total and number of documents, vs the same weekday last week\n- Sales by salesperson (agent) and by area\n- Top 3 customers\n- Month-to-date total\n\n**How it works**\n`List ...` nodes pull the last 40 days of invoices, cash sales and credit notes, plus customer names. `Build digest` does the maths and writes the email. `Send Gmail` sends it.\n\n**Good to know**\n- Sales = invoices + cash sales - credit notes\n- A day with no sales still sends a short email, so silence never means \"broken\"\n\n**Before you run**\n- Set `OWNER_EMAIL` and `COMPANY` in `Build digest`\n- Attach SQL Accounting and Gmail credentials",
+        "height": 560,
+        "width": 560,
+        "color": 4
+      },
+      "name": "Sticky Note - How this works",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -60,
+        -680
+      ]
+    }
+  ],
+  "connections": {
+    "Every day 8am": {
+      "main": [
+        [
+          {
+            "node": "List invoices",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "List invoices": {
+      "main": [
+        [
+          {
+            "node": "List cash sales",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "List cash sales": {
+      "main": [
+        [
+          {
+            "node": "List credit notes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "List credit notes": {
+      "main": [
+        [
+          {
+            "node": "List customers",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "List customers": {
+      "main": [
+        [
+          {
+            "node": "Build digest",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build digest": {
+      "main": [
+        [
+          {
+            "node": "Send Gmail",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}
